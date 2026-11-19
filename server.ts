@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { spawn, type ChildProcess } from 'child_process';
 import crypto from 'crypto';
 import express from 'express';
@@ -6,6 +7,12 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import { ALL_CATEGORIES, INITIAL_FALLBACK_MOVIES } from './src/data/categories.ts';
+import {
+  apiKeyManager,
+  formatRemainingBn,
+  formatUtcDateTime,
+} from './src/server/apiKeyManager.ts';
+import { createTelegramAdminBot } from './src/server/telegramBot.ts';
 import {
   cleanTimeAgoAndEpisode,
   deduplicateMovieCards,
@@ -1448,7 +1455,7 @@ async function startServer() {
   app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range, X-API-Key, X-APK-Client');
     if (req.method === 'OPTIONS') {
       res.status(204).end();
       return;
@@ -3090,10 +3097,386 @@ async function startServer() {
     }
   });
 
+  // 9. API-Key Protected Client API (/api/v1/* and /api/trial/*) — Auth via Header "X-API-Key" or "?apiKey=YOUR_KEY"
+  let lastKnownPublicOrigin = (process.env.RENDER_EXTERNAL_URL || process.env.APP_URL || '').replace(/\/+$/, '');
+
+  const getPublicOriginFromReq = (req: express.Request): string => {
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+      .split(',')[0]
+      .trim();
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim();
+    if (host) {
+      const origin = `${proto}://${host}`;
+      if (!host.startsWith('127.0.0.1') && !host.startsWith('localhost')) {
+        lastKnownPublicOrigin = origin;
+      }
+      return origin;
+    }
+    return lastKnownPublicOrigin || `http://127.0.0.1:${PORT}`;
+  };
+
+  const callLocalApi = async (endpointPath: string, publicOrigin: string): Promise<any> => {
+    const url = `http://127.0.0.1:${PORT}${endpointPath}`;
+    const u = new URL(publicOrigin);
+    const r = await fetch(url, {
+      headers: {
+        'X-Forwarded-Proto': u.protocol.replace(':', ''),
+        'X-Forwarded-Host': u.host,
+        'X-APK-Client': '1',
+      },
+      signal: AbortSignal.timeout(15_000),
+    });
+    return r.json();
+  };
+
+  const clientApiRouter = express.Router();
+
+  clientApiRouter.use((req, res, next) => {
+    const rawKey = String(
+      req.headers['x-api-key'] || req.query.apiKey || req.query.apikey || ''
+    ).trim();
+    const consumeQuota = req.path !== '/me' && req.path !== '/health';
+    const auth = apiKeyManager.authenticate(rawKey, consumeQuota);
+    if (!auth.ok || !auth.record) {
+      res.status(auth.statusCode || 401).json({
+        ok: false,
+        error: auth.error || 'Unauthorized API key',
+      });
+      return;
+    }
+    const rec = auth.record;
+    res.setHeader('X-API-Key-Id', rec.id);
+    res.setHeader('X-RateLimit-Limit', rec.limit === 0 ? 'unlimited' : String(rec.limit));
+    res.setHeader(
+      'X-RateLimit-Remaining',
+      rec.limit === 0 ? 'unlimited' : String(Math.max(0, rec.limit - rec.used))
+    );
+    (req as any).apiKeyRecord = rec;
+    next();
+  });
+
+  clientApiRouter.get('/me', (req, res) => {
+    const rec = (req as any).apiKeyRecord;
+    res.json({
+      ok: true,
+      client: {
+        id: rec.id,
+        name: rec.name,
+        plan: rec.plan,
+        active: rec.active,
+        used: rec.used,
+        limit: rec.limit === 0 ? 'unlimited' : rec.limit,
+        remaining: rec.limit === 0 ? 'unlimited' : Math.max(0, rec.limit - rec.used),
+        expiresAt: rec.expiresAt,
+        expiresUtc: formatUtcDateTime(rec.expiresAt),
+        remainingTime: formatRemainingBn(rec.expiresAt),
+        lastUsedAt: rec.lastUsedAt,
+      },
+    });
+  });
+
+  clientApiRouter.get('/categories', (_req, res) => {
+    res.json({
+      ok: true,
+      total: ALL_CATEGORIES.length,
+      categories: ALL_CATEGORIES,
+    });
+  });
+
+  clientApiRouter.get('/home', async (req, res) => {
+    try {
+      const origin = getPublicOriginFromReq(req);
+      const [homeData, newData] = await Promise.all([
+        callLocalApi('/api/catalog?path=/&page=1', origin),
+        callLocalApi('/api/catalog?path=/new-uploads&page=1', origin),
+      ]);
+      const items = Array.isArray(homeData?.items) ? homeData.items : [];
+      res.json({
+        ok: true,
+        banners: items.slice(0, 8),
+        trending: items.slice(0, 30),
+        newUploads: Array.isArray(newData?.items) ? newData.items.slice(0, 24) : [],
+        categories: ALL_CATEGORIES,
+        maxPage: homeData?.maxPage || 520,
+      });
+    } catch {
+      res.status(502).json({ ok: false, error: 'Failed to load home feed' });
+    }
+  });
+
+  clientApiRouter.get('/catalog', async (req, res) => {
+    try {
+      const origin = getPublicOriginFromReq(req);
+      const catPath = String(req.query.path || '/').trim();
+      const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+      const q = String(req.query.q || '').trim();
+      const qs = new URLSearchParams({ path: catPath, page: String(page) });
+      if (q) qs.set('q', q);
+      const data = await callLocalApi(`/api/catalog?${qs.toString()}`, origin);
+      res.json({
+        ok: true,
+        path: catPath,
+        page,
+        maxPage: data?.maxPage || 1,
+        total: Array.isArray(data?.items) ? data.items.length : 0,
+        items: data?.items || [],
+      });
+    } catch {
+      res.status(502).json({ ok: false, error: 'Failed to load catalog' });
+    }
+  });
+
+  clientApiRouter.get('/search', async (req, res) => {
+    const q = String(req.query.q || '').trim();
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    if (!q) {
+      res.status(400).json({ ok: false, error: 'Missing query parameter ?q=' });
+      return;
+    }
+    try {
+      const origin = getPublicOriginFromReq(req);
+      const data = await callLocalApi(
+        `/api/catalog?q=${encodeURIComponent(q)}&page=${page}`,
+        origin
+      );
+      res.json({
+        ok: true,
+        query: q,
+        page,
+        total: Array.isArray(data?.items) ? data.items.length : 0,
+        items: data?.items || [],
+      });
+    } catch {
+      res.status(502).json({ ok: false, error: 'Search failed' });
+    }
+  });
+
+  clientApiRouter.get('/suggest', async (req, res) => {
+    const q = String(req.query.q || '').trim();
+    if (!q) {
+      res.json({ ok: true, items: [] });
+      return;
+    }
+    try {
+      const origin = getPublicOriginFromReq(req);
+      const data = await callLocalApi(`/api/suggest?q=${encodeURIComponent(q)}`, origin);
+      res.json({ ok: true, query: q, items: data?.items || [] });
+    } catch {
+      res.json({ ok: true, query: q, items: [] });
+    }
+  });
+
+  clientApiRouter.get('/hot-search', async (req, res) => {
+    try {
+      const origin = getPublicOriginFromReq(req);
+      const data = await callLocalApi('/api/catalog?path=/hot-dhamaka&page=1', origin);
+      const items = Array.isArray(data?.items) ? data.items.slice(0, 20) : [];
+      res.json({
+        ok: true,
+        items,
+        keywords: items.map((it: any) => it.title),
+      });
+    } catch {
+      res.status(502).json({ ok: false, error: 'Failed to load hot searches' });
+    }
+  });
+
+  clientApiRouter.get('/upcoming', async (req, res) => {
+    try {
+      const origin = getPublicOriginFromReq(req);
+      const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+      const data = await callLocalApi(`/api/catalog?path=/new-releases&page=${page}`, origin);
+      res.json({
+        ok: true,
+        page,
+        items: data?.items || [],
+      });
+    } catch {
+      res.status(502).json({ ok: false, error: 'Failed to load upcoming releases' });
+    }
+  });
+
+  const resolveDetailByPathOrTitle = async (
+    rawPath: string,
+    rawTitle: string,
+    origin: string
+  ): Promise<any> => {
+    let targetPath = rawPath.trim();
+    let targetTitle = rawTitle.trim();
+
+    if (!targetPath && targetTitle) {
+      const searchData = await callLocalApi(
+        `/api/catalog?q=${encodeURIComponent(targetTitle)}&page=1`,
+        origin
+      );
+      const list = Array.isArray(searchData?.items) ? searchData.items : [];
+      if (list.length > 0) {
+        const lower = targetTitle.toLowerCase();
+        const best =
+          list.find((it: any) => String(it.title || '').toLowerCase().includes(lower)) || list[0];
+        targetPath = best.path;
+        targetTitle = best.title || targetTitle;
+      }
+    }
+
+    if (!targetPath && !targetTitle) {
+      return null;
+    }
+
+    const qs = new URLSearchParams({ absolute: '1' });
+    if (targetPath) qs.set('path', targetPath);
+    if (targetTitle) qs.set('title', targetTitle);
+    const data = await callLocalApi(`/api/details?${qs.toString()}`, origin);
+    return data?.detail || null;
+  };
+
+  clientApiRouter.get('/details', async (req, res) => {
+    const rawPath = String(req.query.path || '').trim();
+    const rawTitle = String(req.query.title || '').trim();
+    if (!rawPath && !rawTitle) {
+      res.status(400).json({ ok: false, error: 'Pass ?path=/movie/... or ?title=Movie+Name' });
+      return;
+    }
+    try {
+      const origin = getPublicOriginFromReq(req);
+      const detail = await resolveDetailByPathOrTitle(rawPath, rawTitle, origin);
+      if (!detail) {
+        res.status(404).json({ ok: false, error: 'Title not found' });
+        return;
+      }
+      res.json({ ok: true, detail });
+    } catch {
+      res.status(502).json({ ok: false, error: 'Failed to load title details' });
+    }
+  });
+
+  clientApiRouter.get('/stream', async (req, res) => {
+    const rawPath = String(req.query.path || '').trim();
+    const rawTitle = String(req.query.title || '').trim();
+    const wantSe = parseInt(String(req.query.se || req.query.season || '0'), 10) || 0;
+    const wantEp = parseInt(String(req.query.ep || req.query.episode || '0'), 10) || 0;
+
+    if (!rawPath && !rawTitle) {
+      res.status(400).json({ ok: false, error: 'Pass ?path=... or ?title=... (&se=1&ep=1)' });
+      return;
+    }
+    try {
+      const origin = getPublicOriginFromReq(req);
+      const detail = await resolveDetailByPathOrTitle(rawPath, rawTitle, origin);
+      if (!detail || !Array.isArray(detail.episodes) || detail.episodes.length === 0) {
+        res.status(404).json({ ok: false, error: 'No playable stream found for this title' });
+        return;
+      }
+
+      let picked = detail.episodes[0];
+      if (wantEp > 0 || wantSe > 0) {
+        const match =
+          detail.episodes.find(
+            (e: any) =>
+              (wantSe === 0 || Number(e.season || 1) === wantSe) &&
+              (wantEp === 0 ||
+                Number(e.number) === wantEp ||
+                (Number(e.rangeStart) <= wantEp && Number(e.rangeEnd) >= wantEp))
+          ) ||
+          detail.episodes.find((e: any) => Number(e.number) === wantEp) ||
+          detail.episodes[Math.min(Math.max(0, wantEp - 1), detail.episodes.length - 1)];
+        if (match) picked = match;
+      }
+
+      const sources = Array.isArray(picked.sources) ? picked.sources : [];
+      const mp4Source = sources.find((s: any) => s.type === 'mp4') || null;
+      const hlsSource = sources.find((s: any) => s.type === 'hls') || null;
+
+      res.json({
+        ok: true,
+        title: detail.title,
+        path: detail.url,
+        poster: detail.poster,
+        totalEpisodes: detail.episodes.length,
+        episode: {
+          id: picked.id,
+          label: picked.label,
+          season: picked.season,
+          number: picked.number,
+        },
+        mp4: mp4Source?.url || null,
+        hls: hlsSource?.url || null,
+        sources,
+        downloadButtons: detail.downloadButtons || [],
+      });
+    } catch {
+      res.status(502).json({ ok: false, error: 'Failed to resolve stream' });
+    }
+  });
+
+  clientApiRouter.get('/related', async (req, res) => {
+    const rawTitle = String(req.query.title || '').trim();
+    const rawPath = String(req.query.path || '').trim();
+    if (!rawTitle && !rawPath) {
+      res.status(400).json({ ok: false, error: 'Pass ?title=... or ?path=...' });
+      return;
+    }
+    try {
+      const origin = getPublicOriginFromReq(req);
+      const detail = await resolveDetailByPathOrTitle(rawPath, rawTitle, origin);
+      const baseQuery = extractBaseSeriesTitle(rawTitle || detail?.title || '')
+        .split(/\s+/)
+        .slice(0, 3)
+        .join(' ');
+      const searchData = baseQuery
+        ? await callLocalApi(`/api/catalog?q=${encodeURIComponent(baseQuery)}&page=1`, origin)
+        : { items: [] };
+      const combined = mergeCatalogItems(
+        Array.isArray(detail?.relatedSeasons) ? detail.relatedSeasons : [],
+        Array.isArray(searchData?.items) ? searchData.items : [],
+        false
+      );
+      res.json({ ok: true, items: combined.slice(0, 16) });
+    } catch {
+      res.status(502).json({ ok: false, error: 'Failed to load related titles' });
+    }
+  });
+
+  clientApiRouter.get('/notifications', (_req, res) => {
+    res.json({
+      ok: true,
+      serverTime: Date.now(),
+      notifications: buildGlobalNotifications(),
+    });
+  });
+
+  clientApiRouter.get('/health', (_req, res) => {
+    res.json({
+      ok: true,
+      service: 'CinePulse HD Client API',
+      uptimeSeconds: Math.round(process.uptime()),
+      stats: apiKeyManager.getStats(),
+    });
+  });
+
+  app.use('/api/v1', clientApiRouter);
+  app.use('/api/trial', clientApiRouter);
+
+  // Initialize Telegram Admin Bot for API Key Management
+  const telegramBot = createTelegramAdminBot({
+    getBaseOrigin: () =>
+      (process.env.RENDER_EXTERNAL_URL || process.env.APP_URL || lastKnownPublicOrigin || `http://localhost:${PORT}`).replace(
+        /\/+$/,
+        ''
+      ),
+    getActiveUpstreamOrigin: () => getActiveMlbdOrigin(),
+  });
+
+  app.post('/api/telegram/webhook', async (req, res) => {
+    res.status(200).json({ ok: true });
+    await telegramBot.handleUpdate(req.body);
+  });
+
   app.get('/api/health', (_req, res) => {
     res.status(200).json({
       ok: true,
       service: 'CinePulse HD',
+      telegramBotActive: telegramBot.isEnabled(),
       uptimeSeconds: Math.round(process.uptime()),
       timestamp: Date.now(),
     });
@@ -3119,6 +3502,10 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`CinePulse HD Cinema Server running on http://0.0.0.0:${PORT}`);
+
+    if (telegramBot.isEnabled()) {
+      void telegramBot.startPolling();
+    }
 
     // Automatic Render Free-Tier Keep-Alive Self-Ping (prevents 15-min idle sleep)
     const externalUrl = (process.env.RENDER_EXTERNAL_URL || process.env.APP_URL || '').replace(/\/+$/, '');

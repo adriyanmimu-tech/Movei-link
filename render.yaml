@@ -11,4 +11,10 @@ services:
         value: production
       - key: NODE_VERSION
         value: 22.14.0
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_ADMIN_IDS
+        sync: false
+      - key: API_KEY_SECRET
+        sync: false
 
