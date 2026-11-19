@@ -1,4 +1,4 @@
-import { ALL_CATEGORIES, INITIAL_FALLBACK_MOVIES } from '../data/categories';
+import { ALL_CATEGORIES, INITIAL_FALLBACK_MOVIES } from '../config/catalogData';
 import {
   cleanTimeAgoAndEpisode,
   deduplicateMovieCards,

@@ -34,7 +34,7 @@ export interface KeyAuthResult {
   record?: ApiKeyRecord;
 }
 
-const DATA_DIR = path.join(process.cwd(), 'data');
+const DATA_DIR = path.join(process.cwd(), '.runtime-store');
 const STORE_PATH = path.join(DATA_DIR, 'api-keys.json');
 const KEY_PREFIX = 'cp_tr1_';
 

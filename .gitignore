@@ -6,7 +6,8 @@ coverage/
 *.log
 .env*
 !.env.example
-/data/api-keys.json
+.runtime-store/
+
 
 
 

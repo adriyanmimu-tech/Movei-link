@@ -36,7 +36,7 @@ import {
   INITIAL_FALLBACK_MOVIES,
   TOP_10_THIS_WEEK_ITEMS,
   UPCOMING_RELEASES,
-} from './data/categories';
+} from './config/catalogData';
 import type {
   CategoryOption,
   EpisodeItem,

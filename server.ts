@@ -6,7 +6,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
-import { ALL_CATEGORIES, INITIAL_FALLBACK_MOVIES } from './src/data/categories.ts';
+import { ALL_CATEGORIES, INITIAL_FALLBACK_MOVIES } from './src/config/catalogData.ts';
 import {
   apiKeyManager,
   formatRemainingBn,
