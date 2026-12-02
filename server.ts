@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from 'child_process';
 import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
@@ -11,8 +12,17 @@ import {
   apiKeyManager,
   formatRemainingBn,
   formatUtcDateTime,
+  getSigningSecret,
 } from './src/server/apiKeyManager.ts';
+import {
+  BoundedCache,
+  createRateLimiter,
+  extractBalancedJsonArray,
+  isSafeExternalUrl,
+  resolveFfmpegPath,
+} from './src/server/security.ts';
 import { createTelegramAdminBot } from './src/server/telegramBot.ts';
+import { computeShardHex } from './src/shared/mlbdUtils.ts';
 import {
   cleanTimeAgoAndEpisode,
   deduplicateMovieCards,
@@ -157,9 +167,10 @@ interface CacheEntry<T> {
   expiresAt: number;
 }
 
-const catalogCache = new Map<string, CacheEntry<{ items: MovieCardItem[]; maxPage: number; activeNodeId: string }>>();
-const detailCache = new Map<string, CacheEntry<MovieDetailData>>();
-const detailTitleCache = new Map<string, MovieDetailData>();
+const catalogCache = new BoundedCache<string, CacheEntry<{ items: MovieCardItem[]; maxPage: number; activeNodeId: string }>>(180);
+const detailCache = new BoundedCache<string, CacheEntry<MovieDetailData>>(600);
+const detailTitleCache = new BoundedCache<string, MovieDetailData>(600);
+const onDemandShardCache = new BoundedCache<string, Record<string, MovieDetailData>>(3);
 let healthCache: CacheEntry<ServerNodeStatus[]> | null = null;
 
 function sortSourcesFastestFirst(sources?: StreamSource[]): StreamSource[] {
@@ -216,6 +227,30 @@ function findCachedDetailByPathOrTitle(itemPath: string, rawTitle = ''): MovieDe
     const base = extractBaseSeriesTitle(rawTitle).toLowerCase();
     const byBase = base ? detailTitleCache.get(base) : undefined;
     if (byBase && byBase.episodes?.length) return byBase;
+  }
+  // Lazy on-demand shard lookup (keeps Render RAM minimal by caching at most 3 shards)
+  if (itemPath && !itemPath.startsWith('/mf/')) {
+    try {
+      const hex = computeShardHex(itemPath);
+      let shardMap = onDemandShardCache.get(hex);
+      if (!shardMap) {
+        const shardPath = path.join(__dirname, 'public', 'db-shards', `shard-${hex}.json`);
+        if (fs.existsSync(shardPath)) {
+          const parsed = JSON.parse(fs.readFileSync(shardPath, 'utf8'));
+          shardMap = parsed?.details && typeof parsed.details === 'object' ? parsed.details : parsed;
+          if (shardMap && typeof shardMap === 'object') {
+            onDemandShardCache.set(hex, shardMap);
+          }
+        }
+      }
+      const shardHit = shardMap?.[itemPath];
+      if (shardHit && shardHit.episodes?.length) {
+        storeDetailInCaches(itemPath, shardHit, now + 3600_000 * 6);
+        return shardHit;
+      }
+    } catch {
+      // ignore lazy shard read errors
+    }
   }
   return null;
 }
@@ -1323,10 +1358,9 @@ function parseMyFlixDetail(html: string, itemPath: string): MovieDetailData {
   const episodes: EpisodeItem[] = [];
 
   // 1. Check if `seasonsData` JSON array is embedded (for Series / K-Drama / Anime)
-  const seasonsMatch = html.match(/(?:const|let|var)\s+seasonsData\s*=\s*(\[\s*\{[\s\S]*?\}\s*\])\s*;?/);
-  if (seasonsMatch) {
+  const parsedSeasons = extractBalancedJsonArray(html, /(?:const|let|var)\s+seasonsData\s*=\s*\[/);
+  if (parsedSeasons.length > 0) {
     try {
-      const parsedSeasons = JSON.parse(seasonsMatch[1]);
       if (Array.isArray(parsedSeasons)) {
         let globalIdx = 0;
         for (const sObj of parsedSeasons) {
@@ -1498,32 +1532,7 @@ async function startServer() {
         }
       }
 
-      // Also preload all 16 pre-decrypted shard-*.json files into detailCache & detailTitleCache
-      const shardsDir = path.join(__dirname, 'public', 'db-shards');
-      if (fs.existsSync(shardsDir)) {
-        for (let i = 0; i < 16; i++) {
-          const hex = i.toString(16);
-          const shardPath = path.join(shardsDir, `shard-${hex}.json`);
-          if (!fs.existsSync(shardPath)) continue;
-          try {
-            const rawShard = await fs.promises.readFile(shardPath, 'utf8');
-            const shardObj = JSON.parse(rawShard);
-            const detailsMap =
-              shardObj?.details && typeof shardObj.details === 'object'
-                ? shardObj.details
-                : shardObj;
-            if (detailsMap && typeof detailsMap === 'object') {
-              for (const [itemPath, det] of Object.entries(detailsMap)) {
-                if (det && typeof det === 'object' && typeof (det as any).title === 'string') {
-                  storeDetailInCaches(itemPath, det as MovieDetailData, detailTtl);
-                }
-              }
-            }
-          } catch {
-            // ignore single shard read error
-          }
-        }
-      }
+      // Shards are loaded lazily on demand in findCachedDetailByPathOrTitle() to save ~37MB RAM on startup!
     } catch {
       // ignore preload errors
     }
@@ -1982,8 +1991,11 @@ async function startServer() {
       const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
         .split(',')[0]
         .trim();
-      const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim();
-      return host ? `${proto}://${host}` : '';
+      const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+        .split(',')[0]
+        .trim();
+      const safeProto = proto === 'http' || proto === 'https' ? proto : 'https';
+      return /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(rawHost) ? `${safeProto}://${rawHost}` : '';
     })();
 
     const finalizeDetailForClient = (detailObj: MovieDetailData): MovieDetailData => {
@@ -2194,24 +2206,25 @@ async function startServer() {
   app.get('/api/go', async (req, res) => {
     const token = String(req.query.t || '').trim();
     let target = decodeGatewayToken(token);
-    if (!target || !target.startsWith('http')) {
+    if (!target || !isSafeExternalUrl(target)) {
       res.status(400).send('Invalid gateway link');
       return;
     }
 
     // If the link is a fifadekho.com gateway URL, automatically resolve `?view=links` to extract direct cloud download URL!
-    if (/fifadekho\.com\/[a-z0-9]+/i.test(target) && !target.includes('view=links')) {
+    if (/^https?:\/\/(?:www\.)?fifadekho\.com\/[a-z0-9]+/i.test(target) && !target.includes('view=links')) {
       try {
         const linksUrl = `${target.replace(/\/+$/, '')}?view=links`;
         const gwRes = await fetch(linksUrl, {
           headers: { 'User-Agent': 'Mozilla/5.0' },
+          signal: AbortSignal.timeout(8000),
         });
         if (gwRes.ok) {
           const gwHtml = await gwRes.text();
           const directCloudMatch = gwHtml.match(
             /<a\s+href=["'](https?:\/\/(?:hubcloud|new\d*\.xcloud|gdflix)[^"']+)["'][^>]*class=["'][^"']*nl-link-btn/i
           );
-          if (directCloudMatch && directCloudMatch[1]) {
+          if (directCloudMatch && directCloudMatch[1] && isSafeExternalUrl(directCloudMatch[1].trim())) {
             target = directCloudMatch[1].trim();
           } else {
             target = linksUrl;
@@ -2222,12 +2235,18 @@ async function startServer() {
       }
     }
 
+    if (!isSafeExternalUrl(target)) {
+      res.status(400).send('Blocked unsafe redirect target');
+      return;
+    }
+
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.redirect(302, target);
   });
 
   // 6a. Referer-Aware Adaptive HLS Proxy for MovieLinkBD PD2 Streams (/api/hls/master.m3u8, variant.m3u8, seg)
   const isAllowedHlsHost = (urlStr: string): boolean => {
+    if (!isSafeExternalUrl(urlStr)) return false;
     try {
       const host = new URL(urlStr).hostname.toLowerCase();
       return (
@@ -2247,7 +2266,7 @@ async function startServer() {
     const token = String(req.query.u || '').trim();
     const upstreamUrl = decodeGatewayToken(token);
 
-    if (!upstreamUrl || !upstreamUrl.startsWith('http') || !isAllowedHlsHost(upstreamUrl)) {
+    if (!upstreamUrl || !isAllowedHlsHost(upstreamUrl)) {
       res.status(400).send('Invalid HLS stream parameter');
       return;
     }
@@ -2263,60 +2282,52 @@ async function startServer() {
       headers.Range = String(req.headers.range);
     }
 
+    const streamBodyToRes = async (upRes: Response) => {
+      if (upRes.body) {
+        const reader = upRes.body.getReader();
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (res.writableEnded || res.destroyed) {
+              reader.cancel().catch(() => {});
+              break;
+            }
+            if (!res.write(Buffer.from(value))) {
+              await new Promise<void>((resolve) => res.once('drain', () => resolve()));
+            }
+          }
+        } finally {
+          if (!res.writableEnded) res.end();
+        }
+      } else {
+        res.end();
+      }
+    };
+
     try {
-      const upstreamRes = await fetch(upstreamUrl, {
+      let upstreamRes = await fetch(upstreamUrl, {
         headers,
         signal: AbortSignal.timeout(15_000),
       });
 
-      if (!upstreamRes.ok && upstreamRes.status !== 206) {
-        // Auto-heal if domain rotated and Referer was rejected
-        if (upstreamRes.status === 403) {
-          const fresh = await resolveActiveMlbdOrigin(true).catch(() => '');
-          if (fresh && fresh !== activeOrigin) {
-            const retryRes = await fetch(upstreamUrl, {
-              headers: { ...headers, Referer: `${fresh}/`, Origin: fresh },
-              signal: AbortSignal.timeout(15_000),
-            });
-            if (retryRes.ok || retryRes.status === 206) {
-              res.status(retryRes.status);
-              res.setHeader('Access-Control-Allow-Origin', '*');
-              if (kind === 'master.m3u8' || kind === 'variant.m3u8') {
-                const rawM3u8 = await retryRes.text();
-                const rewritten = rawM3u8
-                  .replace(/URI="(https?:\/\/[^"]+)"/g, (_m, u) => `URI="${encodeHlsProxyUrl(u, 'seg')}"`)
-                  .split('\n')
-                  .map((line) => {
-                    const t = line.trim();
-                    if (!t || t.startsWith('#')) return line;
-                    const resolvedUrl = t.startsWith('http') ? t : new URL(t, upstreamUrl).toString();
-                    const nextKind =
-                      kind === 'master.m3u8' || /\/hls\//i.test(resolvedUrl) || /\.m3u8/i.test(resolvedUrl)
-                        ? 'variant'
-                        : 'seg';
-                    return encodeHlsProxyUrl(resolvedUrl, nextKind);
-                  })
-                  .join('\n');
-                res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-                res.setHeader('Cache-Control', 'public, max-age=120');
-                res.send(rewritten);
-                return;
-              }
-              const ct = retryRes.headers.get('content-type') || 'video/mp4';
-              const cr = retryRes.headers.get('content-range');
-              const cl = retryRes.headers.get('content-length');
-              res.setHeader('Content-Type', ct);
-              res.setHeader('Accept-Ranges', 'bytes');
-              if (cr) res.setHeader('Content-Range', cr);
-              if (cl) res.setHeader('Content-Length', cl);
-              res.setHeader('Cache-Control', 'public, max-age=3600');
-              const buf = Buffer.from(await retryRes.arrayBuffer());
-              res.end(buf);
-              return;
-            }
-          }
+      if (upstreamRes.status === 403) {
+        const fresh = await resolveActiveMlbdOrigin(true).catch(() => '');
+        if (fresh && fresh !== activeOrigin) {
+          upstreamRes = await fetch(upstreamUrl, {
+            headers: { ...headers, Referer: `${fresh}/`, Origin: fresh },
+            signal: AbortSignal.timeout(15_000),
+          });
         }
+      }
+
+      if (!upstreamRes.ok && upstreamRes.status !== 206) {
         res.status(upstreamRes.status).send('Upstream HLS error');
+        return;
+      }
+
+      if (upstreamRes.url && !isSafeExternalUrl(upstreamRes.url)) {
+        res.status(403).send('Blocked redirect target');
         return;
       }
 
@@ -2355,27 +2366,7 @@ async function startServer() {
       if (cl) res.setHeader('Content-Length', cl);
       res.setHeader('Cache-Control', 'public, max-age=3600');
 
-      if (upstreamRes.body) {
-        const reader = upstreamRes.body.getReader();
-        const pump = async () => {
-          try {
-            while (true) {
-              const { done, value } = await reader.read();
-              if (done) break;
-              if (res.writableEnded || res.destroyed) {
-                reader.cancel().catch(() => {});
-                break;
-              }
-              res.write(Buffer.from(value));
-            }
-          } finally {
-            if (!res.writableEnded) res.end();
-          }
-        };
-        await pump();
-      } else {
-        res.end();
-      }
+      await streamBodyToRes(upstreamRes);
     } catch {
       if (!res.headersSent) {
         res.status(502).send('HLS stream fetch error');
@@ -2397,6 +2388,8 @@ async function startServer() {
   }
 
   const iosHlsSessions = new Map<string, IosHlsSession>();
+  const iosHlsPending = new Map<string, Promise<IosHlsSession>>();
+  const hlsRateLimiter = createRateLimiter({ windowMs: 60_000, max: 30 });
 
   const cleanupIosHlsSession = (hash: string) => {
     const sess = iosHlsSessions.get(hash);
@@ -2430,7 +2423,11 @@ async function startServer() {
     }
   }, 30_000).unref();
 
-  const ensureIosHlsSession = async (targetUrl: string): Promise<IosHlsSession> => {
+  const ensureIosHlsSession = async (targetUrl: string, muteIntro = false): Promise<IosHlsSession> => {
+    const ffmpegBin = resolveFfmpegPath();
+    if (!ffmpegBin) {
+      throw new Error('FFmpeg binary is not installed on this host');
+    }
     const hash = crypto.createHash('sha1').update(targetUrl).digest('hex').slice(0, 16);
     const existing = iosHlsSessions.get(hash);
     if (existing && fs.existsSync(path.join(existing.dir, 'index.m3u8'))) {
@@ -2438,147 +2435,155 @@ async function startServer() {
       return existing;
     }
 
-    if (existing) {
-      cleanupIosHlsSession(hash);
-    }
+    const pending = iosHlsPending.get(hash);
+    if (pending) return pending;
 
-    // Keep at most 2 concurrent HLS remux sessions so /tmp stays lightweight
-    if (iosHlsSessions.size >= 2) {
-      const oldest = Array.from(iosHlsSessions.values()).sort(
-        (a, b) => a.lastAccess - b.lastAccess
-      )[0];
-      if (oldest) cleanupIosHlsSession(oldest.hash);
-    }
+    const p = (async () => {
+      if (existing) {
+        cleanupIosHlsSession(hash);
+      }
 
-    const dir = path.join('/tmp', `cp-hls-${hash}`);
-    fs.rmSync(dir, { recursive: true, force: true });
-    fs.mkdirSync(dir, { recursive: true });
+      if (iosHlsSessions.size >= 2) {
+        const oldest = Array.from(iosHlsSessions.values()).sort(
+          (a, b) => a.lastAccess - b.lastAccess
+        )[0];
+        if (oldest) cleanupIosHlsSession(oldest.hash);
+      }
 
-    const abortController = new AbortController();
-    const session: IosHlsSession = {
-      hash,
-      dir,
-      targetUrl,
-      proc: null,
-      abortController,
-      lastAccess: Date.now(),
-      finished: false,
-    };
-    iosHlsSessions.set(hash, session);
+      const dir = path.join(os.tmpdir(), `cp-hls-${hash}`);
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.mkdirSync(dir, { recursive: true });
 
-    const upstreamRes = await fetch(targetUrl, {
-      signal: abortController.signal,
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
-      },
-    });
+      const abortController = new AbortController();
+      const session: IosHlsSession = {
+        hash,
+        dir,
+        targetUrl,
+        proc: null,
+        abortController,
+        lastAccess: Date.now(),
+        finished: false,
+      };
+      iosHlsSessions.set(hash, session);
 
-    if (!upstreamRes.ok || !upstreamRes.body) {
-      cleanupIosHlsSession(hash);
-      throw new Error(`Upstream stream HTTP ${upstreamRes.status}`);
-    }
+      const upstreamRes = await fetch(targetUrl, {
+        signal: abortController.signal,
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
+        },
+      });
 
-    const ff = spawn('/usr/bin/ffmpeg', [
-      '-hide_banner',
-      '-loglevel',
-      'error',
-      '-fflags',
-      '+nobuffer+genpts',
-      '-probesize',
-      '131072',
-      '-analyzeduration',
-      '100000',
-      '-f',
-      'matroska',
-      '-i',
-      'pipe:0',
-      '-map',
-      '0:v:0',
-      '-map',
-      '0:a:0?',
-      '-c:v',
-      'copy',
-      '-c:a',
-      'aac',
-      '-ac',
-      '2',
-      '-b:a',
-      '128k',
-      '-af',
-      "volume=enable='between(t,0,13.5)':volume=0",
-      '-bsf:v',
-      'h264_mp4toannexb',
-      '-f',
-      'hls',
-      '-hls_playlist_type',
-      'event',
-      '-hls_time',
-      '2',
-      '-hls_list_size',
-      '0',
-      '-hls_flags',
-      'independent_segments+temp_file',
-      '-hls_segment_filename',
-      path.join(dir, 'seg_%04d.ts'),
-      path.join(dir, 'index.m3u8'),
-    ]);
+      if (!upstreamRes.ok || !upstreamRes.body || (upstreamRes.url && !isSafeExternalUrl(upstreamRes.url))) {
+        cleanupIosHlsSession(hash);
+        throw new Error(`Upstream stream HTTP ${upstreamRes.status}`);
+      }
 
-    session.proc = ff;
-    ff.on('exit', () => {
-      session.finished = true;
-    });
-    ff.stdin.on('error', () => {});
+      const ffArgs = [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-fflags',
+        '+nobuffer+genpts',
+        '-probesize',
+        '131072',
+        '-analyzeduration',
+        '100000',
+        '-i',
+        'pipe:0',
+        '-map',
+        '0:v:0',
+        '-map',
+        '0:a:0?',
+        '-c:v',
+        'copy',
+        '-c:a',
+        'aac',
+        '-ac',
+        '2',
+        '-b:a',
+        '128k',
+      ];
+      if (muteIntro) {
+        ffArgs.push('-af', "volume=enable='between(t,0,13.5)':volume=0");
+      }
+      ffArgs.push(
+        '-f',
+        'hls',
+        '-hls_playlist_type',
+        'event',
+        '-hls_time',
+        '2',
+        '-hls_list_size',
+        '0',
+        '-hls_flags',
+        'independent_segments+temp_file',
+        '-hls_segment_filename',
+        path.join(dir, 'seg_%04d.ts'),
+        path.join(dir, 'index.m3u8')
+      );
 
-    const reader = upstreamRes.body.getReader();
-    (async () => {
-      let bytesTransferred = 0;
-      const BURST_BYTES = 24 * 1024 * 1024; // 24MB instant high-speed burst (~3 mins of video)
-      try {
-        while (true) {
-          if (Date.now() - session.lastAccess > 120_000) {
-            cleanupIosHlsSession(hash);
-            break;
-          }
-          const { done, value } = await reader.read();
-          if (done) {
-            ff.stdin.end();
-            break;
-          }
-          bytesTransferred += value.byteLength;
-          if (!ff.stdin.write(Buffer.from(value))) {
-            await new Promise<void>((resolve) => ff.stdin.once('drain', () => resolve()));
-          }
-          // After initial 24MB burst, lightly pace download so /tmp is never flooded
-          if (bytesTransferred > BURST_BYTES) {
-            await new Promise((r) => setTimeout(r, 25));
-          }
-        }
-      } catch {
+      const ff = spawn(ffmpegBin, ffArgs);
+
+      session.proc = ff;
+      ff.on('exit', () => {
+        session.finished = true;
+      });
+      ff.stdin.on('error', () => {});
+
+      const reader = upstreamRes.body.getReader();
+      (async () => {
+        let bytesTransferred = 0;
+        const BURST_BYTES = 24 * 1024 * 1024;
         try {
-          ff.stdin.end();
+          while (true) {
+            if (Date.now() - session.lastAccess > 120_000) {
+              cleanupIosHlsSession(hash);
+              break;
+            }
+            const { done, value } = await reader.read();
+            if (done) {
+              ff.stdin.end();
+              break;
+            }
+            bytesTransferred += value.byteLength;
+            if (!ff.stdin.write(Buffer.from(value))) {
+              await new Promise<void>((resolve) => ff.stdin.once('drain', () => resolve()));
+            }
+            if (bytesTransferred > BURST_BYTES) {
+              await new Promise((r) => setTimeout(r, 25));
+            }
+          }
         } catch {
-          // ignore
+          try {
+            ff.stdin.end();
+          } catch {
+            // ignore
+          }
         }
-      }
-    })();
+      })();
 
-    // Wait up to 4.5s for index.m3u8 + first segments (seg_0001.ts or seg_0000.ts) to appear
-    const startWait = Date.now();
-    while (Date.now() - startWait < 4500) {
-      const m3u8Path = path.join(dir, 'index.m3u8');
-      const seg1Path = path.join(dir, 'seg_0001.ts');
-      const seg0Path = path.join(dir, 'seg_0000.ts');
-      if (
-        fs.existsSync(m3u8Path) &&
-        (fs.existsSync(seg1Path) || (fs.existsSync(seg0Path) && Date.now() - startWait > 1400))
-      ) {
-        return session;
+      const startWait = Date.now();
+      while (Date.now() - startWait < 4500) {
+        const m3u8Path = path.join(dir, 'index.m3u8');
+        const seg1Path = path.join(dir, 'seg_0001.ts');
+        const seg0Path = path.join(dir, 'seg_0000.ts');
+        if (
+          fs.existsSync(m3u8Path) &&
+          (fs.existsSync(seg1Path) || (fs.existsSync(seg0Path) && Date.now() - startWait > 1400))
+        ) {
+          return session;
+        }
+        await new Promise((r) => setTimeout(r, 45));
       }
-      await new Promise((r) => setTimeout(r, 45));
-    }
 
-    return session;
+      return session;
+    })().finally(() => {
+      iosHlsPending.delete(hash);
+    });
+
+    iosHlsPending.set(hash, p);
+    return p;
   };
 
   app.options('/api/ios-hls/:token/:file', (_req, res) => {
@@ -2587,22 +2592,23 @@ async function startServer() {
     res.status(204).end();
   });
 
-  app.get('/api/ios-hls/:token/:file', async (req, res) => {
+  app.get('/api/ios-hls/:token/:file', hlsRateLimiter, async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
 
     const token = String(req.params.token || '').trim();
     const file = String(req.params.file || '').trim();
+    const muteIntro = req.query.muteIntro === '1';
     const targetUrl = decodeGatewayToken(token);
 
-    if (!targetUrl || !targetUrl.startsWith('http')) {
+    if (!targetUrl || !isSafeExternalUrl(targetUrl)) {
       res.status(400).send('Invalid stream token');
       return;
     }
 
     try {
       if (file === 'index.m3u8') {
-        const session = await ensureIosHlsSession(targetUrl);
+        const session = await ensureIosHlsSession(targetUrl, muteIntro);
         session.lastAccess = Date.now();
         const m3u8Path = path.join(session.dir, 'index.m3u8');
         if (!fs.existsSync(m3u8Path)) {
@@ -2619,12 +2625,11 @@ async function startServer() {
         const hash = crypto.createHash('sha1').update(targetUrl).digest('hex').slice(0, 16);
         let session = iosHlsSessions.get(hash);
         if (!session) {
-          session = await ensureIosHlsSession(targetUrl);
+          session = await ensureIosHlsSession(targetUrl, muteIntro);
         }
         session.lastAccess = Date.now();
         const segPath = path.join(session.dir, file);
 
-        // Wait briefly if segment is currently being finalized by ffmpeg
         const waitStart = Date.now();
         while (!fs.existsSync(segPath) && Date.now() - waitStart < 3500) {
           await new Promise((r) => setTimeout(r, 50));
@@ -2637,7 +2642,12 @@ async function startServer() {
 
         res.setHeader('Content-Type', 'video/mp2t');
         res.setHeader('Cache-Control', 'public, max-age=600');
-        fs.createReadStream(segPath).pipe(res);
+        const rs = fs.createReadStream(segPath);
+        rs.on('error', () => {
+          if (!res.headersSent) res.status(404).end();
+          else if (!res.writableEnded) res.end();
+        });
+        rs.pipe(res);
         return;
       }
 
@@ -2649,14 +2659,16 @@ async function startServer() {
   });
 
   // 6c. Embedded MKV Subtitle & Exact Audio-Visual Sync Extractor (/api/subtitles/extract)
-  const mkvSubExtractCache = new Map<string, { srt: string; expiresAt: number }>();
+  const mkvSubExtractCache = new BoundedCache<string, { srt: string; expiresAt: number }>(120);
+  const subRateLimiter = createRateLimiter({ windowMs: 60_000, max: 25 });
 
-  app.get('/api/subtitles/extract', async (req, res) => {
+  app.get('/api/subtitles/extract', subRateLimiter, async (req, res) => {
     const streamUrl = String(req.query.url || '').trim();
     const startSec = Math.max(0, Number(req.query.startSec || 0) || 0);
-    const windowMode = String(req.query.mode || 'probe').trim(); // 'probe' (fast 6MB header+opening) or 'window' (15-min seek window)
+    const windowMode = String(req.query.mode || 'probe').trim();
+    const ffmpegBin = resolveFfmpegPath();
 
-    if (!streamUrl || !streamUrl.startsWith('http') || !fs.existsSync('/usr/bin/ffmpeg')) {
+    if (!streamUrl || !isSafeExternalUrl(streamUrl) || !ffmpegBin) {
       res.json({ ok: false, srt: '' });
       return;
     }
@@ -2672,10 +2684,9 @@ async function startServer() {
       let extractedSrt = '';
 
       if (windowMode === 'window' && startSec > 0) {
-        // Seek directly over HTTP to startSec and demux 12 minutes of embedded subtitle packets (-vn -an = zero video/audio decode overhead)
         extractedSrt = await new Promise<string>((resolve) => {
           const chunks: Buffer[] = [];
-          const ff = spawn('/usr/bin/ffmpeg', [
+          const ff = spawn(ffmpegBin, [
             '-hide_banner',
             '-loglevel',
             'error',
@@ -2713,7 +2724,6 @@ async function startServer() {
           });
         });
       } else {
-        // Fast 5.5MB Range probe from byte 0: downloads in ~350ms and gives exact opening embedded subtitle cues for auto-sync!
         const controller = new AbortController();
         const fetchTimer = setTimeout(() => controller.abort(), 4200);
         const upstream = await fetch(streamUrl, {
@@ -2724,12 +2734,12 @@ async function startServer() {
           },
         }).finally(() => clearTimeout(fetchTimer));
 
-        if (upstream.ok && upstream.body) {
+        if ((upstream.ok || upstream.status === 206) && upstream.body && (!upstream.url || isSafeExternalUrl(upstream.url))) {
           const arrayBuf = await upstream.arrayBuffer();
-          const inputBuf = Buffer.from(arrayBuf);
+          const inputBuf = Buffer.from(arrayBuf.slice(0, 6 * 1024 * 1024));
           extractedSrt = await new Promise<string>((resolve) => {
             const outChunks: Buffer[] = [];
-            const ff = spawn('/usr/bin/ffmpeg', [
+            const ff = spawn(ffmpegBin, [
               '-hide_banner',
               '-loglevel',
               'error',
@@ -2783,16 +2793,17 @@ async function startServer() {
     res.json({ ok: false, srt: '' });
   });
 
-  // 7. User Movie Requests & Broken Link Reports API
+  // 7. User Movie Requests & Broken Link Reports API (Rate-limited)
+  const requestPostLimiter = createRateLimiter({ windowMs: 60_000, max: 12 });
   app.get('/api/requests', (_req, res) => {
     res.json({ ok: true, requests: movieRequestsStore });
   });
 
-  app.post('/api/requests', (req, res) => {
-    const title = sanitizeBrandText(String(req.body?.title || '').trim());
+  app.post('/api/requests', requestPostLimiter, (req, res) => {
+    const title = sanitizeBrandText(String(req.body?.title || '').trim()).slice(0, 140);
     const type = String(req.body?.type || 'MOVIE').toUpperCase() as UserMovieRequest['type'];
-    const language = sanitizeBrandText(String(req.body?.language || 'Bangla / Dual Audio').trim());
-    const notes = sanitizeBrandText(String(req.body?.notes || '').trim());
+    const language = sanitizeBrandText(String(req.body?.language || 'Bangla / Dual Audio').trim()).slice(0, 80);
+    const notes = sanitizeBrandText(String(req.body?.notes || '').trim()).slice(0, 240);
 
     if (!title) {
       res.status(400).json({ ok: false, error: 'অনুগ্রহ করে মুভি বা সিরিজের নাম লিখুন' });
@@ -2815,7 +2826,7 @@ async function startServer() {
   });
 
   // 7a. MyFlixBD Cloud HLS Stream, TMDB Cast & Screenshot Enrichment API
-  const myflixCache = new Map<string, { data: any; expiresAt: number }>();
+  const myflixCache = new BoundedCache<string, { data: any; expiresAt: number }>(150);
   app.get('/api/myflix', async (req, res) => {
     const rawTitle = String(req.query.title || '').trim();
     const cleanQuery = rawTitle
@@ -2897,15 +2908,7 @@ async function startServer() {
         }
       }
 
-      let seasonsData: any[] = [];
-      const seasonsMatch = html.match(/const\s+seasonsData\s*=\s*(\[[\s\S]*?\]);/);
-      if (seasonsMatch?.[1]) {
-        try {
-          seasonsData = JSON.parse(seasonsMatch[1]);
-        } catch {
-          // ignore
-        }
-      }
+      const seasonsData = extractBalancedJsonArray(html, /(?:const|let|var)\s+seasonsData\s*=\s*\[/);
 
       const extractMeta = (label: string) => {
         const re = new RegExp(
@@ -2985,6 +2988,20 @@ async function startServer() {
   });
 
   app.post('/api/notifications/broadcast', (req, res) => {
+    const providedAdminSecret = String(
+      req.headers['x-admin-secret'] ||
+        (String(req.headers.authorization || '').startsWith('Bearer ')
+          ? String(req.headers.authorization).slice(7)
+          : '')
+    ).trim();
+    const expectedAdminSecret = String(
+      process.env.ADMIN_API_SECRET || getSigningSecret()
+    ).trim();
+    if (!providedAdminSecret || providedAdminSecret !== expectedAdminSecret) {
+      res.status(401).json({ ok: false, error: 'Unauthorized broadcast request' });
+      return;
+    }
+
     const rawMovie = req.body?.movie as MovieCardItem | undefined;
     const category =
       req.body?.category === 'TOP_RATED_POPULAR' ? 'TOP_RATED_POPULAR' : 'NEW_UPLOAD';
@@ -2994,7 +3011,7 @@ async function startServer() {
       return;
     }
 
-    const normMovie = normalizeMovieCardItem(rawMovie, Date.now());
+    const normMovie = normalizeMovieCardItem(rawMovie, 0, Date.now());
     const ratingNum = parseFloat(normMovie.rating || '9.2') || 9.2;
     const broadcastItem: GlobalMovieNotification = {
       id: `notif-live-${Date.now()}-${normMovie.id}`,
@@ -3025,26 +3042,26 @@ async function startServer() {
     });
   });
 
-  // 8. Ultra-Stealth White-Label Proxy Mode (Hides all upstream logos, links, sidebars & intro sounds)
-  app.get('/api/proxy-page', async (req, res) => {
+  // 8. Ultra-Stealth White-Label Proxy Mode (Strips all upstream scripts/iframes to prevent same-origin XSS)
+  const proxyLimiter = createRateLimiter({ windowMs: 60_000, max: 20 });
+  app.get('/api/proxy-page', proxyLimiter, async (req, res) => {
     const rawPath = String(req.query.path || '/').trim();
     const nodeId = String(req.query.node || '').trim();
 
     try {
       const { html, finalOrigin } = await fetchFromMirrors(rawPath, nodeId);
-      let processed = html;
-
-      // Remove iOS redirect & ad scripts
-      processed = processed
-        .replace(/<script>\(function\(\)\{try\{var ua=navigator\.userAgent[\s\S]*?<\/script>/i, '')
-        .replace(/<script[^>]*id=["']mlbd-display-ads[^"']*["'][^>]*>[\s\S]*?<\/script>/gi, '')
-        .replace(/<script[^>]*id=["']mlbd-click-ads[^"']*["'][^>]*>[\s\S]*?<\/script>/gi, '')
+      let processed = html
+        .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+        .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, '')
+        .replace(/<(?:object|embed)\b[^>]*>[\s\S]*?<\/(?:object|embed)>/gi, '')
+        .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
         .replace(/\/mlbd-adopen\.php/g, '/api/noop')
         .replace(/MovieLinkBD/gi, 'CinePulse HD')
         .replace(/movielinkbd\.[a-z]+/gi, 'CinePulse');
 
+      const safeOriginAttr = finalOrigin.replace(/["'<>]/g, '');
       const stealthBridge = `
-        <base href="${finalOrigin}/" />
+        <base href="${safeOriginAttr}/" />
         <style>
           #mlbd-adfree, .mlbd-ad-slot, [data-mlbd-ad], #mlbd-install,
           header .logo, .site-logo, .telegram-join, .tg-banner, .social-links,
@@ -3052,37 +3069,15 @@ async function startServer() {
             display: none !important;
           }
         </style>
-        <script>
-          // Mute any automatic intro sound or page audio synth
-          try {
-            window.Audio = function() {
-              return { play: function(){ return Promise.resolve(); }, pause: function(){}, addEventListener: function(){} };
-            };
-            if (window.speechSynthesis) {
-              window.speechSynthesis.speak = function() {};
-            }
-          } catch (_) {}
-
-          document.addEventListener('click', function(e) {
-            var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
-            if (!a) return;
-            var href = a.getAttribute('href') || '';
-            if (!href || href.startsWith('#') || href.startsWith('javascript:')) return;
-            try {
-              var u = new URL(href, '${finalOrigin}');
-              if (u.hostname.includes('movielinkbd')) {
-                e.preventDefault();
-                e.stopPropagation();
-                window.location.href = '/api/proxy-page?path=' + encodeURIComponent(u.pathname + u.search);
-              }
-            } catch (_) {}
-          }, true);
-        </script>
       `;
 
       processed = processed.replace(/<head[^>]*>/i, (match) => `${match}${stealthBridge}`);
 
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'self' https: data: blob:; script-src 'none'; object-src 'none';"
+      );
       res.send(processed);
     } catch {
       res.status(502).send(`
@@ -3098,21 +3093,21 @@ async function startServer() {
   });
 
   // 9. API-Key Protected Client API (/api/v1/* and /api/trial/*) — Auth via Header "X-API-Key" or "?apiKey=YOUR_KEY"
-  let lastKnownPublicOrigin = (process.env.RENDER_EXTERNAL_URL || process.env.APP_URL || '').replace(/\/+$/, '');
+  const fixedPublicOrigin = (process.env.RENDER_EXTERNAL_URL || process.env.APP_URL || '').replace(/\/+$/, '');
 
   const getPublicOriginFromReq = (req: express.Request): string => {
+    if (fixedPublicOrigin) return fixedPublicOrigin;
     const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
       .split(',')[0]
       .trim();
-    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim();
-    if (host) {
-      const origin = `${proto}://${host}`;
-      if (!host.startsWith('127.0.0.1') && !host.startsWith('localhost')) {
-        lastKnownPublicOrigin = origin;
-      }
-      return origin;
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim();
+    const safeProto = proto === 'http' || proto === 'https' ? proto : 'https';
+    if (rawHost && /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(rawHost)) {
+      return `${safeProto}://${rawHost}`;
     }
-    return lastKnownPublicOrigin || `http://127.0.0.1:${PORT}`;
+    return `http://127.0.0.1:${PORT}`;
   };
 
   const callLocalApi = async (endpointPath: string, publicOrigin: string): Promise<any> => {
@@ -3460,7 +3455,7 @@ async function startServer() {
   // Initialize Telegram Admin Bot for API Key Management
   const telegramBot = createTelegramAdminBot({
     getBaseOrigin: () =>
-      (process.env.RENDER_EXTERNAL_URL || process.env.APP_URL || lastKnownPublicOrigin || `http://localhost:${PORT}`).replace(
+      (process.env.RENDER_EXTERNAL_URL || process.env.APP_URL || `http://localhost:${PORT}`).replace(
         /\/+$/,
         ''
       ),
@@ -3468,6 +3463,12 @@ async function startServer() {
   });
 
   app.post('/api/telegram/webhook', async (req, res) => {
+    const expectedToken = telegramBot.getWebhookSecretToken();
+    const providedToken = String(req.headers['x-telegram-bot-api-secret-token'] || '').trim();
+    if (expectedToken && providedToken !== expectedToken) {
+      res.status(403).json({ ok: false, error: 'Forbidden webhook' });
+      return;
+    }
     res.status(200).json({ ok: true });
     await telegramBot.handleUpdate(req.body);
   });

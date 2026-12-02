@@ -312,9 +312,9 @@ export function cleanTimeAgoAndEpisode(
 export function getCanonicalTitleKey(rawTitle: string): string {
   const cleaned = String(rawTitle || '')
     .replace(/\[.*?\]|\(.*?\)/g, ' ')
-    .replace(/[“”"']?\bweb(?:-?dl|rip)?.*$/gi, ' ')
+    .replace(/\b(?:web-?dl|webrip)\b.*$/gi, ' ')
     .replace(
-      /\b(?:s\d+|season\s*\d+(?:\s*-\s*\d+)?|ep(?:isode)?\s*\d+(?:\s*-\s*\d+)?|part\s*\d+|grand\s*premiere|complete(?:d)?|added|full\s*hd|hdts|hdtc|hdcam|camrip|web-?dl|webrip|bluray|uhd|4k|2160p|1080p|720p|480p|org|original|uncut|jiohotstar|netflix|prime|hoichoi|chorki|zee5|sonyliv|multi\s*audio|dual\s*audio|multi|dual|dub(?:bed)?|sub(?:title)?s?|with\s+english\s+subtitle|not\s+available|best\s+quality|hindi|bangla|bengali|english|tamil|telugu|malayalam|kannada|korean|japanese|chinese|turkish|spanish)\b/gi,
+      /\b(?:s\d+|season\s*\d+(?:\s*-\s*\d+)?|ep(?:isode)?\s*\d+(?:\s*-\s*\d+)?|grand\s*premiere|complete(?:d)?|added|full\s*hd|hdts|hdtc|hdcam|camrip|web-?dl|webrip|bluray|uhd|4k|2160p|1080p|720p|480p|org|original|uncut|jiohotstar|netflix|prime|hoichoi|chorki|zee5|sonyliv|multi\s*audio|dual\s*audio|multi|dual|dub(?:bed)?|sub(?:title)?s?|with\s+english\s+subtitle|not\s+available|best\s+quality|hindi|bangla|bengali|english|tamil|telugu|malayalam|kannada|korean|japanese|chinese|turkish|spanish)\b/gi,
       ' '
     )
     .toLowerCase()
@@ -329,13 +329,13 @@ export function getCanonicalTitleKey(rawTitle: string): string {
 }
 
 /**
- * Deduplicates a list of MovieCardItems so only ONE card appears per movie/series title, path, or poster.
+ * Deduplicates a list of MovieCardItems so only ONE card appears per movie/series path or canonical title.
+ * Note: Does NOT discard distinct titles that happen to share a fallback poster URL.
  */
 export function deduplicateMovieCards(items: MovieCardItem[]): MovieCardItem[] {
   if (!Array.isArray(items) || items.length === 0) return [];
   const seenPaths = new Set<string>();
   const seenTitles = new Set<string>();
-  const seenPosters = new Set<string>();
   const unique: MovieCardItem[] = [];
 
   for (const item of items) {
@@ -345,17 +345,12 @@ export function deduplicateMovieCards(items: MovieCardItem[]): MovieCardItem[] {
       .replace(/\/+$/, '')
       .trim();
     const titleKey = getCanonicalTitleKey(item.title);
-    const posterKey = item.poster
-      ? String(item.poster).toLowerCase().split('?')[0].trim()
-      : '';
 
     if (pathKey && seenPaths.has(pathKey)) continue;
     if (titleKey && seenTitles.has(titleKey)) continue;
-    if (posterKey && posterKey.startsWith('http') && seenPosters.has(posterKey)) continue;
 
     if (pathKey) seenPaths.add(pathKey);
     if (titleKey) seenTitles.add(titleKey);
-    if (posterKey && posterKey.startsWith('http')) seenPosters.add(posterKey);
 
     unique.push(item);
   }
@@ -545,24 +540,33 @@ export function normalizeMovieCardList(items: MovieCardItem[], nowMs = Date.now(
 export function sortItemsByHotAndHype(items: MovieCardItem[], nowMs = Date.now()): MovieCardItem[] {
   const normalized = normalizeMovieCardList(items, nowMs);
 
-  const tier1Hot: MovieCardItem[] = [];
-  const tier2FreshUpload: MovieCardItem[] = [];
-  const tier3Rest: MovieCardItem[] = [];
+  const dhamakaPool: MovieCardItem[] = [];
+  const otherHotPool: MovieCardItem[] = [];
+  const freshPool: MovieCardItem[] = [];
+  const restPool: MovieCardItem[] = [];
 
   for (const item of normalized) {
     const mins = getItemMinutesAgo(item, 0, nowMs);
-    if (item.isDhamaka && tier1Hot.length < 8) {
-      tier1Hot.push(item);
+    if (item.isDhamaka) {
+      dhamakaPool.push(item);
     } else if (mins <= 360) {
-      tier2FreshUpload.push(item);
+      freshPool.push(item);
     } else if (item.isHot) {
-      tier1Hot.push(item);
+      otherHotPool.push(item);
     } else {
-      tier3Rest.push(item);
+      restPool.push(item);
     }
   }
 
+  // Sort dhamaka BEFORE slicing top 8 so highest-hype items anywhere in the list win
+  dhamakaPool.sort((a, b) => (b.hypeScore || 0) - (a.hypeScore || 0));
+  const tier1Hot = [...dhamakaPool.slice(0, 8), ...otherHotPool];
   tier1Hot.sort((a, b) => (b.hypeScore || 0) - (a.hypeScore || 0));
+
+  const overflowDhamaka = dhamakaPool.slice(8);
+  const tier2FreshUpload = [...freshPool, ...overflowDhamaka.filter((i) => getItemMinutesAgo(i, 0, nowMs) <= 360)];
+  const tier3Rest = [...restPool, ...overflowDhamaka.filter((i) => getItemMinutesAgo(i, 0, nowMs) > 360)];
+
   tier2FreshUpload.sort((a, b) => getItemMinutesAgo(a, 0, nowMs) - getItemMinutesAgo(b, 0, nowMs));
   tier3Rest.sort((a, b) => getItemMinutesAgo(a, 0, nowMs) - getItemMinutesAgo(b, 0, nowMs));
 
@@ -615,7 +619,7 @@ export function isUploadedWithin24Hours(timeAgoStr: string): boolean {
     isUploadedWithinMinutes(lower) ||
     lower.includes('hour') ||
     lower.includes('hr') ||
-    lower.includes('1 day') ||
+    /\b1\s*days?\b/.test(lower) ||
     lower.includes('today')
   );
 }

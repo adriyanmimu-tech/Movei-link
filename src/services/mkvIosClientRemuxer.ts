@@ -457,15 +457,22 @@ export function parseMkvHeaderAndSamples(
 
       const dEnd = Math.min(b.byteLength, rawEnd);
       let cp = dStart;
+      let clusterTruncated = false;
       while (cp < dEnd) {
         const cid = readEbmlId(b, cp);
-        if (!cid) break;
+        if (!cid) {
+          clusterTruncated = true;
+          break;
+        }
         const csz = readVint(b, cp + cid.len);
-        if (!csz) break;
+        if (!csz) {
+          clusterTruncated = true;
+          break;
+        }
         const cds = cp + cid.len + csz.len;
         const cRawEnd = csz.val < 0 ? dEnd : cds + csz.val;
         if (cRawEnd > b.byteLength) {
-          cp = b.byteLength;
+          clusterTruncated = true;
           break;
         }
         if (cid.id === 0xe7) {
@@ -502,8 +509,15 @@ export function parseMkvHeaderAndSamples(
         cp = cRawEnd;
       }
 
-      lastCompleteClusterEnd = dEnd;
-      pos = dEnd;
+      if (!clusterTruncated && dEnd <= b.byteLength) {
+        lastCompleteClusterEnd = dEnd;
+        pos = dEnd;
+      } else {
+        if (cp > lastCompleteClusterEnd) {
+          lastCompleteClusterEnd = cp;
+        }
+        break;
+      }
       continue;
     }
 
@@ -1056,6 +1070,51 @@ export interface CachedMkvStreamMeta {
 const mkvStreamMetaCache = new Map<string, CachedMkvStreamMeta>();
 const inFlightMetaPrewarms = new Map<string, Promise<CachedMkvStreamMeta | null>>();
 
+function setBoundedMetaCache(url: string, meta: CachedMkvStreamMeta): void {
+  if (mkvStreamMetaCache.has(url)) mkvStreamMetaCache.delete(url);
+  mkvStreamMetaCache.set(url, meta);
+  while (mkvStreamMetaCache.size > 15) {
+    const oldest = mkvStreamMetaCache.keys().next().value;
+    if (oldest !== undefined) mkvStreamMetaCache.delete(oldest);
+    else break;
+  }
+}
+
+async function readCappedRangeBytes(res: Response, maxBytes: number): Promise<Uint8Array> {
+  if (res.status === 206 || !res.body) {
+    return new Uint8Array(await res.arrayBuffer());
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      const take = Math.min(value.byteLength, maxBytes - total);
+      chunks.push(take === value.byteLength ? value : value.subarray(0, take));
+      total += take;
+      if (total >= maxBytes) {
+        reader.cancel().catch(() => {});
+        break;
+      }
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  return merged;
+}
+
 export function prewarmMkvStreamMeta(url: string): Promise<CachedMkvStreamMeta | null> {
   if (!url || !url.startsWith('http') || /\.(mp4|m4v|m3u8)(\?|$)/i.test(url)) {
     return Promise.resolve(null);
@@ -1150,7 +1209,7 @@ export function prewarmMkvStreamMeta(url: string): Promise<CachedMkvStreamMeta |
         cuePoints: existing?.cuePoints || [],
         initialSeg0Mp4,
       };
-      mkvStreamMetaCache.set(url, meta);
+      setBoundedMetaCache(url, meta);
 
       // 2. Immediately fetch the Cues keyframe index (using exact SeekHead offset or 384 KB tail)
       if (totalFileBytes > 220_000 && meta.cuePoints.length === 0) {
@@ -1174,7 +1233,7 @@ export function prewarmMkvStreamMeta(url: string): Promise<CachedMkvStreamMeta |
             if (!meta.totalDurationSec && cues.length > 1) {
               meta.totalDurationSec = cues[cues.length - 1].timeMs / 1000 + 4;
             }
-            mkvStreamMetaCache.set(url, meta);
+            setBoundedMetaCache(url, meta);
           }
         }
       }
@@ -1908,7 +1967,7 @@ export class IosMkvStreamController {
           });
 
           if (res.ok || res.status === 206) {
-            const buf = new Uint8Array(await res.arrayBuffer());
+            const buf = await readCappedRangeBytes(res, desiredBytes + 512_000);
             if (this.aborted || bgCtrl.signal.aborted) return null;
 
             const parsed = parseMkvHeaderAndSamples(
@@ -1968,8 +2027,8 @@ export class IosMkvStreamController {
         if (this.bgPrebufferAbortController === bgCtrl) {
           this.bgPrebufferAbortController = null;
         }
-        // Automatically pipeline the 2nd segment ahead so ~35 seconds of video stay pre-remuxed in RAM!
-        if (chainDepth < 1 && !this.aborted && !this.eofReached) {
+        // Automatically pipeline the 2nd segment ahead unless aborted or cancelled by a seek!
+        if (chainDepth < 1 && !this.aborted && !this.eofReached && !bgCtrl.signal.aborted) {
           void this.ensureNextSegmentPrebuffered(targetIndex + 1, chainDepth + 1);
         }
       }

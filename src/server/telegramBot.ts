@@ -1,3 +1,6 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import {
   apiKeyManager,
   escapeHtml,
@@ -64,19 +67,47 @@ export function createTelegramAdminBot(options: TelegramBotOptions) {
       .filter(Boolean)
   );
 
-  // If TELEGRAM_ADMIN_IDS is not set, auto-claim the very first user who sends /start
+  // Persist dynamicAdmins to disk so a server restart never re-opens admin auto-claim to strangers
+  const adminStoreDir = path.join(process.cwd(), '.runtime-store');
+  const adminStorePath = path.join(adminStoreDir, 'telegram-admins.json');
   const dynamicAdmins = new Set<string>();
+  try {
+    if (fs.existsSync(adminStorePath)) {
+      const savedAdmins = JSON.parse(fs.readFileSync(adminStorePath, 'utf8'));
+      if (Array.isArray(savedAdmins)) {
+        for (const id of savedAdmins) {
+          if (typeof id === 'string' && id.trim()) dynamicAdmins.add(id.trim());
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+
   const pendingCreate = new Map<string, PendingCreateFlow>();
   let pollingRunning = false;
   let lastUpdateId = 0;
 
   const isEnabled = () => Boolean(token);
 
+  const getWebhookSecretToken = (): string => {
+    const explicit = String(process.env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+    if (explicit) return explicit;
+    if (!token) return '';
+    return crypto.createHash('sha256').update(`cp-wh:${token}`).digest('hex').slice(0, 32);
+  };
+
   const isAdminUser = (userId: string | number): boolean => {
     const uid = String(userId);
     if (configuredAdmins.size > 0) return configuredAdmins.has(uid);
     if (dynamicAdmins.size === 0) {
       dynamicAdmins.add(uid);
+      try {
+        if (!fs.existsSync(adminStoreDir)) fs.mkdirSync(adminStoreDir, { recursive: true });
+        fs.writeFileSync(adminStorePath, JSON.stringify([...dynamicAdmins]), { encoding: 'utf8', mode: 0o600 });
+      } catch {
+        // ignore
+      }
       console.log(`[TelegramBot] Auto-registered first admin Telegram ID: ${uid}`);
       return true;
     }
@@ -570,5 +601,6 @@ export function createTelegramAdminBot(options: TelegramBotOptions) {
     isEnabled,
     startPolling,
     handleUpdate,
+    getWebhookSecretToken,
   };
 }

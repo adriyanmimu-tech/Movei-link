@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Film, Loader2, Send, Server, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Film, Loader2, Send, Server, X } from 'lucide-react';
 import type { ServerNodeStatus, UserMovieRequest } from '../types/cinema';
 import { universalApiFetch } from '../services/liveClientEngine';
 
@@ -11,6 +11,14 @@ interface MovieRequestModalProps {
   onSelectNode: (nodeId: string) => void;
   onClose: () => void;
 }
+
+const FALLBACK_NODES: ServerNodeStatus[] = [
+  { id: 'node-alpha', name: 'Node Alpha', region: 'BD-Fast Edge', latencyMs: 42, online: true },
+  { id: 'node-beta', name: 'Node Beta', region: 'SG-Ultra CDN', latencyMs: 58, online: true },
+  { id: 'node-gamma', name: 'Node Gamma', region: 'Global Stream', latencyMs: 74, online: true },
+  { id: 'node-delta', name: 'Node Delta', region: 'Backup Core', latencyMs: 89, online: true },
+  { id: 'node-myflix', name: 'Node MyFlix', region: 'BD-Dual Hub', latencyMs: 95, online: true },
+];
 
 export const MovieRequestModal: React.FC<MovieRequestModalProps> = ({
   isOpen,
@@ -26,32 +34,53 @@ export const MovieRequestModal: React.FC<MovieRequestModalProps> = ({
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submittedMsg, setSubmittedMsg] = useState(false);
+  const [submitError, setSubmitError] = useState('');
 
   const [requests, setRequests] = useState<UserMovieRequest[]>([]);
-  const [nodes, setNodes] = useState<ServerNodeStatus[]>([]);
+  const [nodes, setNodes] = useState<ServerNodeStatus[]>(FALLBACK_NODES);
   const [loadingNodes, setLoadingNodes] = useState(false);
 
   useEffect(() => {
+    if (!isOpen) return;
     setTitle(initialTitle);
     setType(initialType);
+    setLanguage('Bangla Dubbed / Dual Audio');
+    setNotes('');
     setSubmittedMsg(false);
-  }, [initialTitle, initialType, isOpen]);
+    setSubmitError('');
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [initialTitle, initialType, isOpen, onClose]);
 
   useEffect(() => {
     if (!isOpen) return;
+    let cancelled = false;
+
     universalApiFetch('/api/requests')
       .then((d) => {
-        if (d?.requests) setRequests(d.requests);
+        if (!cancelled && d?.requests) setRequests(d.requests);
       })
       .catch(() => {});
 
     setLoadingNodes(true);
     universalApiFetch('/api/server-health')
       .then((d) => {
-        if (d?.nodes) setNodes(d.nodes);
+        if (!cancelled && Array.isArray(d?.nodes) && d.nodes.length > 0) {
+          setNodes(d.nodes);
+        }
       })
       .catch(() => {})
-      .finally(() => setLoadingNodes(false));
+      .finally(() => {
+        if (!cancelled) setLoadingNodes(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen]);
 
   if (!isOpen) return null;
@@ -60,6 +89,7 @@ export const MovieRequestModal: React.FC<MovieRequestModalProps> = ({
     e.preventDefault();
     if (!title.trim()) return;
     setSubmitting(true);
+    setSubmitError('');
     try {
       const data = await universalApiFetch('/api/requests', {
         method: 'POST',
@@ -72,9 +102,11 @@ export const MovieRequestModal: React.FC<MovieRequestModalProps> = ({
         setNotes('');
         setSubmittedMsg(true);
         setTimeout(() => setSubmittedMsg(false), 3000);
+      } else {
+        setSubmitError('রিকোয়েস্ট পাঠানো যায়নি, অনুগ্রহ করে পরে চেষ্টা করুন।');
       }
     } catch {
-      // ignore
+      setSubmitError('সার্ভারের সাথে সংযোগ ব্যর্থ হয়েছে।');
     } finally {
       setSubmitting(false);
     }
@@ -82,24 +114,27 @@ export const MovieRequestModal: React.FC<MovieRequestModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center sm:p-4 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="req-modal-title"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="bg-[#111621] border-t sm:border border-white/10 rounded-t-3xl sm:rounded-3xl w-full max-w-2xl max-h-[90dvh] overflow-y-auto p-5 sm:p-6 space-y-6 shadow-2xl">
+      <div className="bg-[#0e1017] border-t sm:border border-white/12 rounded-t-3xl sm:rounded-3xl w-full max-w-2xl max-h-[90dvh] overflow-y-auto p-5 sm:p-6 space-y-6 shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-white/10 pb-4">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-[#f47521]/15 border border-[#f47521]/40 text-[#f47521] flex items-center justify-center shrink-0">
+            <div className="w-11 h-11 rounded-2xl bg-[#e11d48]/15 border border-[#e11d48]/40 text-rose-400 flex items-center justify-center shrink-0">
               <Film className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-base sm:text-lg font-bold text-white font-display">
-                মুভি রিকোয়েস্ট ও ক্লাউড সার্ভার স্পিড কন্ট্রোল
+              <h3 id="req-modal-title" className="text-base sm:text-lg font-bold text-white font-display">
+                মুভি রিকোয়েস্ট ও সার্ভার কন্ট্রোল
               </h3>
               <p className="text-xs text-slate-400">
-                পছন্দের মুভি/অ্যানিমে রিকোয়েস্ট করুন অথবা হাই-স্পিড সার্ভার নোড পরিবর্তন করুন
+                পছন্দের মুভি/অ্যানিমে রিকোয়েস্ট করুন অথবা সার্ভার নোড পরিবর্তন করুন
               </p>
             </div>
           </div>
@@ -114,26 +149,18 @@ export const MovieRequestModal: React.FC<MovieRequestModalProps> = ({
           </button>
         </div>
 
-        {/* 1. Live Anonymized Cloud Server Switcher */}
-        <div className="rounded-2xl bg-[#0c1018] border border-white/10 p-4 space-y-3">
+        {/* Cloud Server Switcher */}
+        <div className="rounded-2xl bg-[#07080c] border border-white/10 p-4 space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-white">
-              <Server className="w-4 h-4 text-[#1296b0]" />
+              <Server className="w-4 h-4 text-rose-400" />
               <span>হাই-স্পিড ক্লাউড সার্ভার সুইচার (Server Nodes)</span>
             </div>
-            {loadingNodes && <Loader2 className="w-4 h-4 animate-spin text-[#1296b0]" />}
+            {loadingNodes && <Loader2 className="w-4 h-4 animate-spin text-rose-400" />}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {(nodes.length > 0
-              ? nodes
-              : [
-                  { id: 'node-alpha', name: 'Node Alpha', region: 'BD-Fast Edge', latencyMs: 42, online: true },
-                  { id: 'node-beta', name: 'Node Beta', region: 'SG-Ultra CDN', latencyMs: 58, online: true },
-                  { id: 'node-gamma', name: 'Node Gamma', region: 'Global Stream', latencyMs: 74, online: true },
-                  { id: 'node-delta', name: 'Node Delta', region: 'Backup Core', latencyMs: 89, online: true },
-                ]
-            ).map((node) => {
+            {nodes.map((node) => {
               const isSelected = activeNodeId === node.id;
               return (
                 <button
@@ -142,8 +169,8 @@ export const MovieRequestModal: React.FC<MovieRequestModalProps> = ({
                   onClick={() => onSelectNode(node.id)}
                   className={`min-h-[52px] px-3.5 py-2.5 rounded-xl border text-left flex items-center justify-between transition-colors ${
                     isSelected
-                      ? 'bg-[#1296b0]/20 border-[#1296b0] text-white'
-                      : 'bg-[#141b29] border-white/10 text-slate-300 hover:border-white/25'
+                      ? 'bg-[#e11d48]/20 border-[#e11d48] text-white'
+                      : 'bg-[#161923] border-white/10 text-slate-300 hover:border-white/25'
                   }`}
                 >
                   <div>
@@ -164,7 +191,7 @@ export const MovieRequestModal: React.FC<MovieRequestModalProps> = ({
           </div>
         </div>
 
-        {/* 2. Submit Movie Request / Report Broken Link Form */}
+        {/* Submit Request Form */}
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <div className="text-sm font-bold text-white">নতুন মুভি / সিরিজ রিকোয়েস্ট অথবা লিংক রিপোর্ট</div>
 
@@ -175,53 +202,72 @@ export const MovieRequestModal: React.FC<MovieRequestModalProps> = ({
             </div>
           )}
 
+          {submitError && (
+            <div className="rounded-xl bg-rose-950/60 border border-rose-500/40 p-3 flex items-center gap-2 text-xs text-rose-200">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>{submitError}</span>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="sm:col-span-2">
-              <label className="block text-xs text-slate-400 mb-1">মুভি / অ্যানিমে / সিরিজের নাম *</label>
+              <label htmlFor="req-title-input" className="block text-xs text-slate-400 mb-1">
+                মুভি / অ্যানিমে / সিরিজের নাম *
+              </label>
               <input
+                id="req-title-input"
                 type="text"
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="যেমন: Pushpa 2, Solo Leveling S02, Squid Game..."
-                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#0c1018] border border-white/10 text-xs sm:text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#f47521]"
+                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#07080c] border border-white/10 text-xs sm:text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#e11d48]"
               />
             </div>
 
             <div>
-              <label className="block text-xs text-slate-400 mb-1">ক্যাটাগরি</label>
+              <label htmlFor="req-type-select" className="block text-xs text-slate-400 mb-1">
+                ক্যাটাগরি
+              </label>
               <select
+                id="req-type-select"
                 value={type}
                 onChange={(e) => setType(e.target.value as UserMovieRequest['type'])}
-                className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-[#0c1018] border border-white/10 text-xs sm:text-sm text-white focus:outline-none focus:border-[#f47521]"
+                className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-[#07080c] border border-white/10 text-xs sm:text-sm text-white focus:outline-none focus:border-[#e11d48]"
               >
-                <option value="MOVIE">Movie Request</option>
-                <option value="SERIES">Web Series</option>
-                <option value="ANIME">Anime</option>
-                <option value="BROKEN_LINK">Broken Link Fix</option>
+                <option value="MOVIE" className="bg-[#0e1017]">Movie Request</option>
+                <option value="SERIES" className="bg-[#0e1017]">Web Series</option>
+                <option value="ANIME" className="bg-[#0e1017]">Anime</option>
+                <option value="BROKEN_LINK" className="bg-[#0e1017]">Broken Link Fix</option>
               </select>
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-slate-400 mb-1">পছন্দের অডিও ভাষা</label>
+              <label htmlFor="req-lang-input" className="block text-xs text-slate-400 mb-1">
+                পছন্দের অডিও ভাষা
+              </label>
               <input
+                id="req-lang-input"
                 type="text"
                 value={language}
                 onChange={(e) => setLanguage(e.target.value)}
                 placeholder="Bangla Dubbed / Hindi / Dual Audio"
-                className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#0c1018] border border-white/10 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-[#f47521]"
+                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#07080c] border border-white/10 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-[#e11d48]"
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">অতিরিক্ত তথ্য (ঐচ্ছিক)</label>
+              <label htmlFor="req-notes-input" className="block text-xs text-slate-400 mb-1">
+                অতিরিক্ত তথ্য (ঐচ্ছিক)
+              </label>
               <input
+                id="req-notes-input"
                 type="text"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 placeholder="1080p / 4K / Episode number..."
-                className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#0c1018] border border-white/10 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-[#f47521]"
+                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#07080c] border border-white/10 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-[#e11d48]"
               />
             </div>
           </div>
@@ -229,22 +275,22 @@ export const MovieRequestModal: React.FC<MovieRequestModalProps> = ({
           <button
             type="submit"
             disabled={submitting}
-            className="w-full min-h-[46px] px-5 py-2.5 rounded-xl bg-[#f47521] hover:bg-[#ff8533] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors"
+            className="w-full min-h-[46px] px-5 py-2.5 rounded-xl bg-[#e11d48] hover:bg-[#be123c] disabled:opacity-60 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors"
           >
             <Send className="w-4 h-4" />
             <span>{submitting ? 'Submitting...' : 'Submit Request'}</span>
           </button>
         </form>
 
-        {/* 3. Recent Community Requests Queue */}
+        {/* Recent Community Requests Queue */}
         {requests.length > 0 && (
           <div className="space-y-2.5 border-t border-white/10 pt-4">
             <div className="text-xs font-bold text-slate-300">সাম্প্রতিক রিকোয়েস্ট কিউ ({requests.length})</div>
-            <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
-              {requests.map((r) => (
+            <div className="space-y-2">
+              {requests.slice(0, 8).map((r) => (
                 <div
                   key={r.id}
-                  className="p-3 rounded-xl bg-[#0c1018] border border-white/10 flex items-center justify-between gap-3 text-xs"
+                  className="p-3 rounded-xl bg-[#07080c] border border-white/10 flex items-center justify-between gap-3 text-xs"
                 >
                   <div className="min-w-0">
                     <div className="font-bold text-white truncate">{r.title}</div>

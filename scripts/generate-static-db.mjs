@@ -120,9 +120,9 @@ async function fetchFromMirrors(targetPath) {
       : `/${targetPath}`;
 
   for (const origin of MIRROR_ORIGINS) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
       const url = `${origin}${cleanPath}`;
       const res = await fetch(url, {
         signal: controller.signal,
@@ -134,7 +134,6 @@ async function fetchFromMirrors(targetPath) {
           Referer: `${origin}/`,
         },
       });
-      clearTimeout(timer);
       if (!res.ok) continue;
       const html = await res.text();
       if (
@@ -147,6 +146,8 @@ async function fetchFromMirrors(targetPath) {
       }
     } catch {
       // try next mirror
+    } finally {
+      clearTimeout(timer);
     }
   }
   throw new Error(`Unreachable: ${targetPath}`);
@@ -743,11 +744,11 @@ function computeShardHex(str) {
   const priorityLists = [
     catalogs['/'] || [],
     catalogs['/ongoing'] || [],
-    catalogs['/new-uploads'] || [],
+    catalogs['/anime'] || [],
     catalogs['/type/series'] || [],
     catalogs['/language/bangla'] || [],
-    catalogs['/category/hindi-dubbed'] || [],
-    catalogs['/category/south-indian'] || [],
+    catalogs['/language/hindi-dubbed'] || [],
+    catalogs['/southIndian'] || [],
   ];
   for (const list of priorityLists) {
     let addedFromList = 0;
@@ -777,6 +778,6 @@ function computeShardHex(str) {
 }
 
 main().catch((err) => {
-  console.warn('Static DB generation warning:', err.message);
-  process.exit(0);
+  console.error('Static DB generation failed:', err.message);
+  process.exit(1);
 });

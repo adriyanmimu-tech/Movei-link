@@ -50,6 +50,16 @@ const srtUrlCueCache = new Map<string, SubtitleCue[]>();
 const activeTranslationBatches = new Set<string>();
 const singleLineTranslationCache = new Map<string, string>();
 
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+    else break;
+  }
+}
+
 function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -112,11 +122,11 @@ function parseTimestampToSeconds(raw: string): number {
 }
 
 function formatSecondsToVttTime(sec: number): string {
-  const safe = Math.max(0, sec);
-  const hrs = Math.floor(safe / 3600);
-  const mins = Math.floor((safe % 3600) / 60);
-  const secs = Math.floor(safe % 60);
-  const ms = Math.round((safe - Math.floor(safe)) * 1000);
+  const totalMs = Math.max(0, Math.round(sec * 1000));
+  const hrs = Math.floor(totalMs / 3_600_000);
+  const mins = Math.floor((totalMs % 3_600_000) / 60_000);
+  const secs = Math.floor((totalMs % 60_000) / 1000);
+  const ms = totalMs % 1000;
   return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(ms).padStart(3, '0')}`;
 }
 
@@ -274,92 +284,10 @@ const COMMON_LATIN_TO_BANGLA_MAP: Record<string, string> = {
 };
 
 /**
- * Ensures any remaining Latin words/names (e.g. "Randy?") are converted into Bengali script
- * so the subtitle overlay never shows raw English text.
+ * Keeps original text clean without distorting untranslated English words into phonetic gibberish.
  */
 function ensureBengaliScriptText(text: string): string {
-  const clean = text.trim();
-  if (!clean) return '';
-  // If already contains Bengali characters and has no leftover English words, return clean
-  if (/[\u0980-\u09FF]/.test(clean) && !/[a-zA-Z]{3,}/.test(clean)) {
-    return clean;
-  }
-
-  // Replace known words/names and phonetic syllables into Bengali script
-  return clean.replace(/[A-Za-z]+/g, (word) => {
-    const lower = word.toLowerCase();
-    if (COMMON_LATIN_TO_BANGLA_MAP[lower]) {
-      return COMMON_LATIN_TO_BANGLA_MAP[lower];
-    }
-    // Simple phonetic transliteration for proper nouns so names render in Bangla script
-    let out = '';
-    let i = 0;
-    while (i < lower.length) {
-      const two = lower.slice(i, i + 2);
-      if (two === 'sh') {
-        out += 'শ';
-        i += 2;
-      } else if (two === 'ch') {
-        out += 'চ';
-        i += 2;
-      } else if (two === 'th') {
-        out += 'থ';
-        i += 2;
-      } else if (two === 'ph') {
-        out += 'ফ';
-        i += 2;
-      } else if (two === 'bh') {
-        out += 'ভ';
-        i += 2;
-      } else if (two === 'dh') {
-        out += 'ধ';
-        i += 2;
-      } else if (two === 'kh') {
-        out += 'খ';
-        i += 2;
-      } else if (two === 'gh') {
-        out += 'ঘ';
-        i += 2;
-      } else if (two === 'aa' || two === 'ee' || two === 'oo') {
-        out += i === 0 ? (two === 'aa' ? 'আ' : two === 'ee' ? 'ঈ' : 'ঊ') : two === 'aa' ? 'া' : two === 'ee' ? 'ী' : 'ু';
-        i += 2;
-      } else {
-        const ch = lower[i];
-        const isStart = i === 0;
-        const mapChar: Record<string, string> = {
-          a: isStart ? 'আ' : 'া',
-          e: isStart ? 'এ' : 'ে',
-          i: isStart ? 'ই' : 'ি',
-          o: isStart ? 'ও' : 'ো',
-          u: isStart ? 'উ' : 'ু',
-          y: isStart ? 'ইয়' : 'ি',
-          b: 'ব',
-          c: 'ক',
-          d: 'ড',
-          f: 'ফ',
-          g: 'গ',
-          h: 'হ',
-          j: 'জ',
-          k: 'ক',
-          l: 'ল',
-          m: 'ম',
-          n: 'ন',
-          p: 'প',
-          q: 'ক',
-          r: 'র',
-          s: 'স',
-          t: 'ট',
-          v: 'ভ',
-          w: 'ও',
-          x: 'ক্স',
-          z: 'জ',
-        };
-        out += mapChar[ch] || '';
-        i += 1;
-      }
-    }
-    return out || word;
-  });
+  return text.trim();
 }
 
 /**
@@ -425,7 +353,7 @@ async function translateSingleLineToBangla(line: string): Promise<string> {
       .trim();
     const finalBn = ensureBengaliScriptText(tr || clean);
     if (finalBn) {
-      singleLineTranslationCache.set(clean, finalBn);
+      setBoundedMap(singleLineTranslationCache, clean, finalBn, 500);
       return finalBn;
     }
     return ensureBengaliScriptText(clean);
@@ -507,7 +435,12 @@ export async function translateLinesToBangla(lines: string[]): Promise<string[]>
           const hit = parsedByBatchPos.get(batchPos);
           if (hit) {
             results[origIdx] = hit;
-            singleLineTranslationCache.set(lines[origIdx].replace(/\r?\n/g, ' ').trim(), hit);
+            setBoundedMap(
+              singleLineTranslationCache,
+              lines[origIdx].replace(/\r?\n/g, ' ').trim(),
+              hit,
+              500
+            );
           } else {
             missingBatchPositions.push(batchPos);
           }
@@ -580,7 +513,8 @@ export async function ensureBanglaTranslationAroundTime(
 
   if (targetIndices.length === 0) return false;
 
-  const batchKey = `${targetIndices[0]}-${targetIndices[targetIndices.length - 1]}-${cues.length}`;
+  const firstText = (cues[0]?.originalText || cues[0]?.text || '').slice(0, 18);
+  const batchKey = `${firstText}::${targetIndices[0]}-${targetIndices[targetIndices.length - 1]}-${cues.length}`;
   if (activeTranslationBatches.has(batchKey)) return false;
   activeTranslationBatches.add(batchKey);
 
@@ -877,7 +811,7 @@ export async function loadSubtitleTrackByUrl(
     }
   }
 
-  srtUrlCueCache.set(track.url, parsedCues);
+  setBoundedMap(srtUrlCueCache, track.url, parsedCues, 40);
   return parsedCues.map((c) => ({ ...c }));
 }
 
@@ -1074,10 +1008,11 @@ export async function fetchOrGenerateAutoBanglaSubtitles(params: {
   const cacheKey = `${params.moviePath}::${searchTitle}::${effectiveSeason || 0}::${effectiveEpisode || 0}`;
   const cached = subtitleMemoryCache.get(cacheKey);
   if (cached && !params.forceSearchTitle) {
-    if (cached.cues.length > 0) {
-      await ensureBanglaTranslationAroundTime(cached.cues, params.currentTimeSec || 0);
+    const clonedCues = cached.cues.map((c) => ({ ...c }));
+    if (clonedCues.length > 0) {
+      await ensureBanglaTranslationAroundTime(clonedCues, params.currentTimeSec || 0);
     }
-    return cached;
+    return { ...cached, cues: clonedCues };
   }
 
   const streamHint = `${params.streamName || ''} ${params.title || ''}`;
@@ -1118,8 +1053,8 @@ export async function fetchOrGenerateAutoBanglaSubtitles(params: {
             matchedImdbId: foundOnline.matchedImdbId,
             autoOffsetSec: 0,
           };
-          subtitleMemoryCache.set(cacheKey, result);
-          return result;
+          setBoundedMap(subtitleMemoryCache, cacheKey, result, 30);
+          return { ...result, cues: cues.map((c) => ({ ...c })) };
         }
       } catch {
         // try next track
@@ -1160,8 +1095,8 @@ export async function fetchOrGenerateAutoBanglaSubtitles(params: {
       activeTrackIndex: 0,
       autoOffsetSec: 0,
     };
-    subtitleMemoryCache.set(cacheKey, result);
-    return result;
+    setBoundedMap(subtitleMemoryCache, cacheKey, result, 30);
+    return { ...result, cues: allEmbedded.map((c) => ({ ...c })) };
   }
 
   // No real subtitle found: Return empty cues (NEVER return fake storyline sentences!)

@@ -1,47 +1,34 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowUpDown,
+  AlertTriangle,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Clock,
-  Crown,
   Download,
   FastForward,
-  FileText,
   Film,
-  Flame,
-  HelpCircle,
-  Layers,
   ListPlus,
   ListVideo,
   Loader2,
-  Lock,
   Maximize,
   Maximize2,
   Minimize,
   Minimize2,
-  Monitor,
-  Pause,
-  PictureInPicture2,
   Play,
   RotateCcw,
   RotateCw,
-  Search,
   Share2,
-  Smartphone,
   Star,
   Subtitles,
-  Sun,
   Tv,
-  Unlock,
+  Upload,
   Volume2,
-  VolumeX,
-  Wifi,
   X,
 } from 'lucide-react';
 import { normalizeMovieCardItem } from '../utils/timeAgo';
+import { optimizePosterUrl } from '../shared/mlbdUtils';
+import { formatShortLanguage } from './MovieCard';
 import type {
   EpisodeItem,
   MovieCardItem,
@@ -412,7 +399,14 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
   const [copiedBatch, setCopiedBatch] = useState(false);
 
   // Automatically mute the 0s..13.5s upstream voice-tag window ("this video downloaded from...")
-  const [introSkipSec, setIntroSkipSec] = useState<number>(13.5);
+  const [introSkipSec, setIntroSkipSec] = useState<number>(() => {
+    try {
+      const saved = parseFloat(localStorage.getItem(INTRO_SKIP_STORAGE_KEY) || '');
+      return !isNaN(saved) && saved >= 0 && saved <= 60 ? saved : 13.5;
+    } catch {
+      return 13.5;
+    }
+  });
 
   // Auto-Play Next Episode
   const [autoNextEp, setAutoNextEp] = useState<boolean>(() => {
@@ -425,8 +419,14 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
 
   const [resumedBannerSec, setResumedBannerSec] = useState<number | null>(null);
 
-  // Auto Bangla Subtitle & Custom Subtitle (.SRT / .VTT) State (OFF by default so video starts with zero delay!)
-  const [autoBanglaSubEnabled, setAutoBanglaSubEnabled] = useState<boolean>(false);
+  // Auto Bangla Subtitle & Custom Subtitle (.SRT / .VTT) State
+  const [autoBanglaSubEnabled, setAutoBanglaSubEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('cp_auto_bangla_sub_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [subtitleCues, setSubtitleCues] = useState<SubtitleCue[]>([]);
   const [loadingAutoSub, setLoadingAutoSub] = useState<boolean>(false);
   const [subFontSize, setSubFontSize] = useState<'sm' | 'md' | 'lg'>('sm');
@@ -476,8 +476,12 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
     moved: boolean;
   } | null>(null);
   const lastRecordedSecondRef = useRef<number>(-1);
+  const currentTimeRef = useRef<number>(0);
   const pendingResumeSecRef = useRef<number | null>(null);
   const hasAppliedIntroSkipRef = useRef<boolean>(false);
+  const hasTriedNativeRef = useRef<boolean>(false);
+  const hasTriedBridgeRef = useRef<boolean>(false);
+  const miniMouseCleanupRef = useRef<(() => void) | null>(null);
 
   // Floating Mini-Player Position & Resizable Width State
   const [miniWidth, setMiniWidth] = useState<number>(250);
@@ -621,19 +625,22 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
   }, [resumedBannerSec]);
 
   useEffect(() => {
+    currentTimeRef.current = currentTime;
+  }, [currentTime]);
+
+  useEffect(() => {
     return () => {
       setVideoStartupPriority(false);
-      if (subtitleUrl) {
-        URL.revokeObjectURL(subtitleUrl);
-      }
       if (overlayTimerRef.current) window.clearTimeout(overlayTimerRef.current);
       if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
       if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
+      if (rippleTimerRef.current) window.clearTimeout(rippleTimerRef.current);
       if (stallDownshiftTimerRef.current) window.clearTimeout(stallDownshiftTimerRef.current);
       if (startupWatchdogTimerRef.current) window.clearTimeout(startupWatchdogTimerRef.current);
       if (standbyTimeoutRef.current) window.clearTimeout(standbyTimeoutRef.current);
+      if (miniMouseCleanupRef.current) miniMouseCleanupRef.current();
     };
-  }, [subtitleUrl]);
+  }, []);
 
   // Prioritize 100% of network bandwidth for video startup until playback is smoothly underway
   useEffect(() => {
@@ -655,6 +662,8 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
     setEpisodeSortOrder('asc');
     setFailedSourceIndices([]);
     setUseHlsBridge(isAppleWebKitDevice());
+    hasTriedNativeRef.current = !isAppleWebKitDevice();
+    hasTriedBridgeRef.current = isAppleWebKitDevice();
     setPlayerMode('stream');
     setVideoError(false);
     setHasStartedPlayback(false);
@@ -911,11 +920,10 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
   const activeEpisode: EpisodeItem | undefined = episodes[selectedEpIdx] || episodes[0];
   const sources = useMemo<StreamSource[]>(() => {
     const rawList = activeEpisode?.sources ? [...activeEpisode.sources] : [];
-    // Filter out third-party ad-redirecting embed iframes (abyssplayer.com etc.) whenever direct ad-free <video> streams exist,
-    // and sort so lightweight 480p H.264 is ALWAYS Server 1 (index 0), 720p is Server 2, and 1080p is Server 3!
-    const directVideoSources = rawList.filter(
-      (s) => s.type !== 'embed' && !/abyssplayer\.com|vidsrc|\/embed\//i.test(s.url || '')
-    );
+    const isDirect = (s: StreamSource) =>
+      s.type !== 'embed' && !/abyssplayer\.com|vidsrc|\/embed\//i.test(s.url || '');
+    const directVideoSources = rawList.filter(isDirect);
+    const embedRawSources = rawList.filter((s) => !isDirect(s));
     if (directVideoSources.length > 0) {
       const score = (src: StreamSource) => {
         const isHevc = /\b(hevc|h\.?265|x265|10bit|av1)\b/i.test(`${src.name} ${src.qualityLabel}`);
@@ -928,10 +936,10 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
         else sc += 150;
         return sc;
       };
-      return [...directVideoSources].sort((a, b) => score(b) - score(a));
+      directVideoSources.sort((a, b) => score(b) - score(a));
     }
 
-    const base = [...rawList];
+    const base = [...directVideoSources, ...embedRawSources];
     const seen = new Set(base.map((s) => s.url));
 
     // Only fallback to MyFlixBD embed servers if no direct ad-free video streams exist
@@ -1101,6 +1109,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
     return () => {
       cancelled = true;
       window.clearTimeout(subDelayTimer);
+      setLoadingAutoSub(false);
     };
   }, [
     movie?.path,
@@ -1108,7 +1117,6 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
     selectedEpIdx,
     activeEpisode?.label,
     autoBanglaSubEnabled,
-    hasStartedPlayback,
   ]);
 
   // Advance playhead clock when playing an embed source so Bangla subtitles stay active on Cloud HLS too
@@ -1170,7 +1178,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
           ? useHlsBridge
             ? iosSegmentStartSec + v.currentTime
             : v.currentTime
-          : currentTime;
+          : currentTimeRef.current;
       const effectiveTimeSec = Math.max(0, rawPlayhead - subOffsetSec);
       const nextCueText = findActiveCueTextAtTime(subtitleCues, effectiveTimeSec);
       if (nextCueText !== lastRenderedSubTextRef.current) {
@@ -1189,7 +1197,6 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
     useHlsBridge,
     iosSegmentStartSec,
     isEmbedSource,
-    currentTime,
   ]);
 
   // Client-Side In-Browser Turbo Micro-Chunk MKV-to-MP4 Engine (700KB Instant Start + 650KB Exact Cues Seek)
@@ -1282,8 +1289,9 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
           setSelectedSourceIdx(nextCandidateIdx);
           return;
         }
-        // If all sources are AV1/HEVC and device is Chrome/Android (non-WebKit), fall back to native <video> MKV playback!
-        if (!isAppleWebKitDevice()) {
+        // If all sources fail in bridge mode on non-Apple Chrome/Android, try native <video> once (never loop!)
+        if (!isAppleWebKitDevice() && !hasTriedNativeRef.current) {
+          hasTriedNativeRef.current = true;
           setUseHlsBridge(false);
           setFailedSourceIndices([]);
           setSelectedSourceIdx(0);
@@ -1348,6 +1356,17 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           syncCleanAudioVolume(v);
           v.play().catch(() => {});
+        });
+        hls.on(Hls.Events.ERROR, (_evt, data) => {
+          if (data.fatal) {
+            if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+              hls.recoverMediaError();
+            } else {
+              hls.destroy();
+              hlsInstanceRef.current = null;
+              handleVideoError();
+            }
+          }
         });
       } else {
         syncCleanAudioVolume(v);
@@ -1451,6 +1470,9 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
           if (videoRef.current) videoRef.current.muted = next;
           return next;
         });
+      } else if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        handleToggleFullscreen();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1849,8 +1871,9 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
       return;
     }
 
-    // 2. If direct native MKV playback failed on all sources, switch to our client-side MP4 remux engine!
-    if (!useHlsBridge) {
+    // 2. If direct native MKV playback failed on all sources, switch once to our client-side MP4 remux engine!
+    if (!useHlsBridge && !hasTriedBridgeRef.current) {
+      hasTriedBridgeRef.current = true;
       if (resumeAt > 3) {
         pendingResumeSecRef.current = resumeAt;
       }
@@ -2269,6 +2292,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
     const onMouseUp = () => {
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
+      miniMouseCleanupRef.current = null;
       const g = miniDragRef.current;
       miniDragRef.current = null;
       if (g && g.mode === 'move' && !g.moved) {
@@ -2277,6 +2301,11 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
       }
     };
 
+    if (miniMouseCleanupRef.current) miniMouseCleanupRef.current();
+    miniMouseCleanupRef.current = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
   };
@@ -2523,7 +2552,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
   const hasNextEpisode = episodes.length > 1 && selectedEpIdx + 1 < episodes.length;
   const nextEpisodeItem = hasNextEpisode ? episodes[selectedEpIdx + 1] : undefined;
 
-  const combinedScreenshots = (() => {
+  const combinedScreenshots = useMemo(() => {
     const list: string[] = [];
     const add = (u?: string) => {
       if (u && u.startsWith('http') && !list.includes(u)) list.push(u);
@@ -2532,12 +2561,12 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
     (effectiveDetail?.screenshots || []).forEach(add);
     if (list.length === 0) {
       add(effectiveDetail?.backdrop);
-      add(movie.poster || effectiveDetail?.poster);
+      add(movie?.poster || effectiveDetail?.poster);
     }
     return list;
-  })();
+  }, [myflixData?.screenshots, effectiveDetail?.screenshots, effectiveDetail?.backdrop, effectiveDetail?.poster, movie?.poster]);
 
-  const combinedCast = (() => {
+  const combinedCast = useMemo(() => {
     const list: Array<{ name: string; role: string; photo: string }> = [];
     const seen = new Set<string>();
     const add = (c: { name?: string; role?: string; photo?: string }) => {
@@ -2553,9 +2582,9 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
     (myflixData?.cast || []).forEach(add);
     (effectiveDetail?.cast || []).forEach(add);
     return list;
-  })();
+  }, [myflixData?.cast, effectiveDetail?.cast]);
 
-  const combinedDownloads = (() => {
+  const combinedDownloads = useMemo(() => {
     const list: Array<{ label: string; subLabel?: string; url: string }> = [];
     const seen = new Set<string>();
     for (const src of activeEpisode?.sources || []) {
@@ -2564,7 +2593,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
         seen.add(dlUrl);
         list.push({
           label: `Download ${src.quality || 720}p`,
-          subLabel: `${src.audioLanguages?.join(' + ') || src.audio || movie.language} • ${
+          subLabel: `${src.audioLanguages?.join(' + ') || src.audio || movie?.language || 'Multi'} • ${
             src.quality >= 1080 ? 'Full HD' : 'High Speed'
           }`,
           url: dlUrl,
@@ -2592,7 +2621,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
       }
     }
     return list;
-  })();
+  }, [activeEpisode?.sources, effectiveDetail?.downloadButtons, myflixData?.downloads, movie?.language]);
 
   const displayYear =
     myflixData?.year ||
@@ -2637,8 +2666,8 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
       }
       className={
         isMiniPlayer
-          ? 'fixed z-50 rounded-2xl overflow-hidden shadow-[0_18px_48px_rgba(0,0,0,0.92)] border border-[#dc2626]/60 bg-[#050505] text-[#e5e5e5] flex flex-col cursor-grab active:cursor-grabbing select-none'
-          : `fixed inset-0 z-50 w-full max-w-[100vw] bg-[#050505] text-[#e5e5e5] flex flex-col ${
+          ? 'fixed z-50 rounded-2xl overflow-hidden shadow-[0_18px_48px_rgba(0,0,0,0.92)] border border-[#e11d48]/60 bg-[#07080c] text-[#e5e5e5] flex flex-col cursor-grab active:cursor-grabbing select-none'
+          : `fixed inset-0 z-50 w-full max-w-[100vw] bg-[#07080c] text-[#e5e5e5] flex flex-col ${
               isLandscapeMode || isFullscreen
                 ? 'overflow-hidden'
                 : 'overflow-y-auto overflow-x-hidden overscroll-y-contain'
@@ -2647,7 +2676,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
     >
       {/* Top Clean MyFlixBD-Style Navbar (Hidden in Mini Player or Fullscreen) */}
       {!isMiniPlayer && !isLandscapeMode && !isFullscreen && (
-        <header className="sticky top-0 z-40 w-full bg-[#0a0a0a]/95 backdrop-blur-md border-b border-white/[0.08]">
+        <header className="sticky top-0 z-40 w-full bg-[#0e1017]/95 backdrop-blur-md border-b border-white/[0.08]">
           <div className="max-w-5xl mx-auto px-3 sm:px-6 h-13 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
@@ -2663,11 +2692,11 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                 onClick={onClose}
                 className="flex items-center gap-2 text-left group truncate"
               >
-                <span className="w-7 h-7 rounded-md bg-[#dc2626] flex items-center justify-center text-white shadow-[0_0_12px_rgba(220,38,38,0.5)] shrink-0">
+                <span className="w-7 h-7 rounded-md bg-[#e11d48] flex items-center justify-center text-white shadow-[0_0_12px_rgba(220,38,38,0.5)] shrink-0">
                   <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
                 </span>
                 <span className="text-base font-black tracking-wider text-white">
-                  CINE<span className="text-[#dc2626]">PULSE</span>
+                  CINE<span className="text-[#e11d48]">PULSE</span>
                 </span>
               </button>
             </div>
@@ -2678,11 +2707,11 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                 onClick={() => onToggleWatchlist(movie, currentFolder)}
                 className={`h-8 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition-colors ${
                   isInWatchlist
-                    ? 'bg-[#dc2626]/20 border-[#dc2626] text-white'
+                    ? 'bg-[#e11d48]/20 border-[#e11d48] text-white'
                     : 'bg-[#151515] hover:bg-[#222222] border-white/[0.08] text-gray-200'
                 }`}
               >
-                <ListPlus className="w-3.5 h-3.5 text-[#dc2626]" />
+                <ListPlus className="w-3.5 h-3.5 text-[#e11d48]" />
                 <span className="hidden xs:inline">{isInWatchlist ? 'Saved' : 'Watchlist'}</span>
               </button>
 
@@ -2698,7 +2727,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                   </>
                 ) : (
                   <>
-                    <Share2 className="w-3.5 h-3.5 text-[#dc2626]" />
+                    <Share2 className="w-3.5 h-3.5 text-[#e11d48]" />
                     <span className="hidden xs:inline">Share</span>
                   </>
                 )}
@@ -2733,7 +2762,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
             SECTION 1: CLEAN 16:9 VIDEO CONTAINER (NO LONG-PRESS CONTEXT MENU, NO EMBEDDED TEXT)
            ===================================================================== */}
         <section className="w-full">
-          <div className="bg-[#0a0a0a] border border-white/[0.08] rounded-xl overflow-hidden shadow-2xl">
+          <div className="bg-[#0e1017] border border-white/[0.08] rounded-xl overflow-hidden shadow-2xl">
             {/* #player-container-0 — Zero-Overhead 16:9 Hardware Video Container + Left Sound / Right Brightness Finger Swipe */}
             <div
               ref={playerStageRef}
@@ -2790,6 +2819,22 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                 </div>
               )}
 
+              {/* Floating Top-Right Quick Controls (Fullscreen) when in normal mode */}
+              {!isMiniPlayer && !isLandscapeMode && !isFullscreen && effectiveVideoUrl && !videoError && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleToggleFullscreen();
+                  }}
+                  title="Fullscreen (F)"
+                  aria-label="Enter Fullscreen"
+                  className="absolute top-3 right-3 z-40 w-9 h-9 rounded-xl bg-black/65 hover:bg-black/85 backdrop-blur-md border border-white/15 text-white flex items-center justify-center transition-colors"
+                >
+                  <Maximize className="w-4 h-4" />
+                </button>
+              )}
+
               {/* Exit Fullscreen Button when in custom Landscape / Fullscreen */}
               {!isMiniPlayer && (isLandscapeMode || isFullscreen) && (
                 <button
@@ -2797,14 +2842,14 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                   onClick={handleToggleFullscreen}
                   className="absolute top-3 left-3 z-40 px-3 py-1.5 rounded-lg bg-black/75 border border-white/20 text-white text-xs font-bold flex items-center gap-1.5"
                 >
-                  <ChevronLeft className="w-4 h-4" />
+                  <Minimize className="w-4 h-4" />
                   <span>Exit Fullscreen</span>
                 </button>
               )}
 
               {/* Hold 2x Speed Indicator */}
               {!isMiniPlayer && isHold2x && (
-                <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-40 px-3.5 py-1 rounded-full bg-[#dc2626] text-white text-xs font-extrabold flex items-center gap-1.5 shadow-lg">
+                <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-40 px-3.5 py-1 rounded-full bg-[#e11d48] text-white text-xs font-extrabold flex items-center gap-1.5 shadow-lg">
                   <FastForward className="w-3.5 h-3.5 fill-current" />
                   <span>2x Fast Speed</span>
                 </div>
@@ -2815,7 +2860,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                 <div
                   className={`pointer-events-none absolute inset-y-0 ${
                     seekRipple.side === 'left' ? 'left-0 rounded-r-full' : 'right-0 rounded-l-full'
-                  } w-1/3 bg-[#dc2626]/25 backdrop-blur-[2px] z-30 flex flex-col items-center justify-center text-white animate-pulse`}
+                  } w-1/3 bg-[#e11d48]/25 backdrop-blur-[2px] z-30 flex flex-col items-center justify-center text-white animate-pulse`}
                 >
                   {seekRipple.side === 'left' ? (
                     <RotateCcw className="w-7 h-7 text-white mb-1" />
@@ -2853,8 +2898,15 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                 <>
                   <video
                     ref={videoRef}
-                    src={effectiveVideoUrl}
-                    poster={movie.poster || effectiveDetail?.poster}
+                    src={
+                      /\.m3u8(\?|$)/i.test(effectiveVideoUrl) &&
+                      Hls.isSupported() &&
+                      typeof document !== 'undefined' &&
+                      !document.createElement('video').canPlayType('application/vnd.apple.mpegurl')
+                        ? undefined
+                        : effectiveVideoUrl
+                    }
+                    poster={optimizePosterUrl(movie.poster || effectiveDetail?.poster)}
                     style={{
                       ...videoFilterStyle,
                       WebkitTouchCallout: 'none',
@@ -2867,11 +2919,12 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                     autoPlay
                     preload="auto"
                     disablePictureInPicture
-                    controlsList="nodownload nofullscreen noremoteplayback"
+                    controlsList="nodownload noremoteplayback"
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
                     }}
+                    onPause={() => setIsPlaying(false)}
                     onPlay={(e) => {
                       const v = e.currentTarget;
                       setIsPlaying(true);
@@ -3107,7 +3160,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                         />
                       )}
                       <div className="relative z-10 flex flex-col items-center gap-2 px-4 py-2 rounded-xl bg-black/65 backdrop-blur-xs">
-                        <Loader2 className="w-7 h-7 animate-spin text-[#dc2626]" />
+                        <Loader2 className="w-7 h-7 animate-spin text-[#e11d48]" />
                         <span className="text-[11px] font-semibold text-white tracking-wide">
                           Starting Stream...
                         </span>
@@ -3137,7 +3190,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                           videoRef.current.play().catch(() => {});
                         }
                       }}
-                      className="absolute top-3 right-3 z-30 px-3 py-1.5 rounded-lg bg-[#dc2626] text-white text-xs font-bold flex items-center gap-1.5 shadow-xl"
+                      className="absolute top-3 right-3 z-30 px-3 py-1.5 rounded-lg bg-[#e11d48] text-white text-xs font-bold flex items-center gap-1.5 shadow-xl"
                     >
                       <Volume2 className="w-4 h-4" />
                       <span>Tap for Sound</span>
@@ -3159,12 +3212,12 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                     />
                   )}
                   <div className="relative z-10 flex flex-col items-center gap-2">
-                    <Loader2 className="w-8 h-8 animate-spin text-[#dc2626]" />
+                    <Loader2 className="w-8 h-8 animate-spin text-[#e11d48]" />
                     <span className="text-xs font-medium text-gray-300">Loading Stream...</span>
                   </div>
                 </div>
               ) : (
-                <div className="relative w-full h-full flex flex-col items-center justify-center p-5 text-center bg-[#0a0a0a]">
+                <div className="relative w-full h-full flex flex-col items-center justify-center p-5 text-center bg-[#0e1017]">
                   <p className="text-xs sm:text-sm text-gray-300 mb-3">
                     যদি Server 1 প্লে না হয়, নিচের অন্য Server সিলেক্ট করুন অথবা সরাসরি ডাউনলোড করুন।
                   </p>
@@ -3175,7 +3228,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                         onClick={() =>
                           handleSelectSource((selectedSourceIdx + 1) % sources.length, true)
                         }
-                        className="px-4 py-2 rounded-lg bg-[#dc2626] hover:bg-[#b91c1c] text-white text-xs font-bold flex items-center gap-1.5"
+                        className="px-4 py-2 rounded-lg bg-[#e11d48] hover:bg-[#be123c] text-white text-xs font-bold flex items-center gap-1.5"
                       >
                         <Play className="w-3.5 h-3.5 fill-current" />
                         <span>Try Next Server</span>
@@ -3186,7 +3239,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                         href={vlcUrl}
                         className="px-4 py-2 rounded-lg bg-[#151515] hover:bg-[#222222] border border-white/10 text-white text-xs font-bold flex items-center gap-1.5"
                       >
-                        <Tv className="w-3.5 h-3.5 text-[#dc2626]" />
+                        <Tv className="w-3.5 h-3.5 text-[#e11d48]" />
                         <span>Play in VLC</span>
                       </a>
                     )}
@@ -3194,15 +3247,15 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                 </div>
               )}
 
-              {/* Single Small Bangla Subtitle at the Bottom of the Video Screen (Only when manually turned ON) */}
+              {/* Single Bangla Subtitle above Player Controls */}
               {!isMiniPlayer && autoBanglaSubEnabled && activeBanglaCueText && (
-                <div className="pointer-events-none select-none absolute inset-x-2 bottom-2 sm:bottom-3 z-30 flex justify-center">
+                <div className="pointer-events-none select-none absolute inset-x-2 bottom-12 sm:bottom-14 z-30 flex justify-center">
                   <div
-                    className="max-w-[90%] px-2 py-0.5 rounded bg-black/55 text-center font-medium text-white text-[11px] sm:text-xs leading-tight tracking-wide"
+                    className="max-w-[90%] px-2.5 py-1 rounded-md bg-black/70 text-center font-medium text-white text-xs sm:text-sm leading-snug tracking-wide"
                     style={{
                       fontFamily: "'Hind Siliguri', sans-serif",
                       textShadow:
-                        '0 1px 2px rgba(0,0,0,0.98), 0 0 4px rgba(0,0,0,0.95), -1px -1px 0 #000, 1px -1px 0 #000',
+                        '0 1px 2px rgba(0,0,0,0.98), 0 0 4px rgba(0,0,0,0.95)',
                     }}
                   >
                     {activeBanglaCueText}
@@ -3237,33 +3290,39 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                 </button>
               </div>
 
-              {/* Compact Single-Line Metadata: 📺 | ⭐ 8.0 | 2026 | Language | Genre | 1 seasons */}
-              <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-gray-400">
-                <Tv className="w-3.5 h-3.5 text-gray-400 shrink-0" />
-                <span className="text-gray-600">|</span>
+              {/* Compact Single-Line Metadata */}
+              <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-slate-400">
+                <Tv className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span className="text-slate-600">|</span>
                 <span className="inline-flex items-center gap-1 text-amber-400 font-bold">
                   <Star className="w-3.5 h-3.5 fill-current" />
                   <span>{displayRating}</span>
                 </span>
-                <span className="text-gray-600">|</span>
+                <span className="text-slate-600">|</span>
                 <span>{displayYear}</span>
-                <span className="text-gray-600">|</span>
+                <span className="text-slate-600">|</span>
                 <span>{effectiveDetail?.language || movie.language}</span>
-                <span className="text-gray-600">|</span>
+                <span className="text-slate-600">|</span>
                 <span>{(displayGenre.split(',')[0] || 'Drama').trim()}</span>
-                <span className="text-gray-600">|</span>
-                <span>{distinctSeasons.length || 1} seasons</span>
+                {movie.typeBadge !== 'MOVIE' && distinctSeasons.length > 0 && (
+                  <>
+                    <span className="text-slate-600">|</span>
+                    <span>
+                      {distinctSeasons.length} {distinctSeasons.length === 1 ? 'season' : 'seasons'}
+                    </span>
+                  </>
+                )}
               </div>
 
-              {/* Horizontal Action Pills: [ Add to list ] [ Share ] [ Download ] [ Video / Sub ] */}
+              {/* Horizontal Action Pills */}
               <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar pt-1">
                 <button
                   type="button"
                   onClick={() => onToggleWatchlist(movie, currentFolder)}
                   className={`h-10 px-4 rounded-full text-xs sm:text-sm font-medium flex items-center gap-2 shrink-0 transition-colors cursor-pointer ${
                     isInWatchlist
-                      ? 'bg-[#dc2626]/25 border border-[#dc2626] text-white'
-                      : 'bg-[#1b1d21] hover:bg-[#25282e] text-gray-200'
+                      ? 'bg-[#e11d48]/25 border border-[#e11d48] text-white'
+                      : 'bg-[#161923] hover:bg-[#1e2230] text-slate-200 border border-white/5'
                   }`}
                 >
                   <ListPlus className="w-4 h-4" />
@@ -3273,7 +3332,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                 <button
                   type="button"
                   onClick={handleShare}
-                  className="h-10 px-4 rounded-full bg-[#1b1d21] hover:bg-[#25282e] text-xs sm:text-sm font-medium text-gray-200 flex items-center gap-2 shrink-0 transition-colors cursor-pointer"
+                  className="h-10 px-4 rounded-full bg-[#161923] hover:bg-[#1e2230] border border-white/5 text-xs sm:text-sm font-medium text-slate-200 flex items-center gap-2 shrink-0 transition-colors cursor-pointer"
                 >
                   {copiedShare ? (
                     <>
@@ -3291,7 +3350,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowDownloadSheet(true)}
-                  className="h-10 px-4 rounded-full bg-[#1b1d21] hover:bg-[#25282e] text-xs sm:text-sm font-medium text-gray-200 flex items-center gap-2 shrink-0 transition-colors cursor-pointer"
+                  className="h-10 px-4 rounded-full bg-[#161923] hover:bg-[#1e2230] border border-white/5 text-xs sm:text-sm font-medium text-slate-200 flex items-center gap-2 shrink-0 transition-colors cursor-pointer"
                 >
                   <Download className="w-4 h-4" />
                   <span>Download</span>
@@ -3309,25 +3368,72 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                   onClick={() => setAutoBanglaSubEnabled((v) => !v)}
                   className={`h-10 px-4 rounded-full text-xs sm:text-sm font-medium flex items-center gap-2 shrink-0 transition-colors cursor-pointer ${
                     autoBanglaSubEnabled
-                      ? 'bg-[#dc2626]/25 border border-[#dc2626] text-white'
-                      : 'bg-[#1b1d21] hover:bg-[#25282e] text-gray-200'
+                      ? 'bg-[#e11d48]/25 border border-[#e11d48] text-white'
+                      : 'bg-[#161923] hover:bg-[#1e2230] text-slate-200 border border-white/5'
                   }`}
                 >
-                  <ListVideo className="w-4 h-4" />
-                  <span>{autoBanglaSubEnabled ? 'Bangla Sub: ON' : 'Video / Sub'}</span>
+                  <Subtitles className="w-4 h-4" />
+                  <span>{autoBanglaSubEnabled ? 'Bangla Sub: ON' : 'Bangla Sub'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => subtitleInputRef.current?.click()}
+                  className="h-10 px-4 rounded-full bg-[#161923] hover:bg-[#1e2230] border border-white/5 text-xs sm:text-sm font-medium text-slate-200 flex items-center gap-2 shrink-0 transition-colors cursor-pointer"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>Upload .SRT</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onOpenReportModal(effectiveDetail?.title || movie.title)}
+                  className="h-10 px-4 rounded-full bg-[#161923] hover:bg-[#1e2230] border border-white/5 text-xs sm:text-sm font-medium text-slate-200 flex items-center gap-2 shrink-0 transition-colors cursor-pointer"
+                >
+                  <AlertTriangle className="w-4 h-4 text-amber-400" />
+                  <span>Report</span>
                 </button>
               </div>
+
+              {/* Subtitle Sync & Speed Mini-Bar when Bangla Sub is ON */}
+              {autoBanglaSubEnabled && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#0e1017] border border-white/10 px-3 py-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <ListVideo className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                    <span className="text-slate-300 truncate">
+                      {loadingAutoSub ? 'সাবটাইটেল খোঁজা হচ্ছে...' : subtitleName || 'Bangla Sub Active'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setSubOffsetSec((s) => Number((s - 0.5).toFixed(1)))}
+                      className="px-2 py-1 rounded bg-[#161923] hover:bg-[#1e2230] text-slate-200 font-mono"
+                    >
+                      -0.5s
+                    </button>
+                    <span className="text-[11px] font-mono text-rose-400 min-w-[42px] text-center">
+                      {subOffsetSec > 0 ? `+${subOffsetSec}s` : `${subOffsetSec}s`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSubOffsetSec((s) => Number((s + 0.5).toFixed(1)))}
+                      className="px-2 py-1 rounded bg-[#161923] hover:bg-[#1e2230] text-slate-200 font-mono"
+                    >
+                      +0.5s
+                    </button>
+                  </div>
+                </div>
+              )}
             </section>
 
-            {/* 2. Resources Section: Header + Audio/Server Dropdown + [ All ] [ 01 ] [ 02 ] [ 03 ] Episode Tiles */}
+            {/* 2. Resources Section */}
             <section className="space-y-3">
-              {/* Resources Header */}
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-base sm:text-lg font-extrabold text-white">Resources</h2>
-                <span className="text-xs sm:text-sm text-gray-400">
-                  Uploaded by CinePulse Cloud etc.
+                <span className="text-xs sm:text-sm text-slate-400">
+                  CinePulse Cloud Servers &amp; Episodes
                 </span>
-                <HelpCircle className="w-4 h-4 text-gray-400 shrink-0" />
               </div>
 
               {/* Audio / Server / Season Dropdown Box ([ Hindi dub ⌄ ]) */}
@@ -3372,7 +3478,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                               }}
                               className={`w-full text-left px-3 py-2 text-xs font-semibold flex items-center justify-between transition-colors ${
                                 isActive
-                                  ? 'bg-[#dc2626]/20 text-[#ef4444]'
+                                  ? 'bg-[#e11d48]/20 text-[#ef4444]'
                                   : 'text-gray-200 hover:bg-white/5'
                               }`}
                             >
@@ -3400,7 +3506,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                           }}
                           className={`w-full text-left px-3 py-2 text-xs font-semibold ${
                             selectedSeasonFilter === 'all'
-                              ? 'bg-[#dc2626]/20 text-[#ef4444]'
+                              ? 'bg-[#e11d48]/20 text-[#ef4444]'
                               : 'text-gray-200 hover:bg-white/5'
                           }`}
                         >
@@ -3416,7 +3522,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                             }}
                             className={`w-full text-left px-3 py-2 text-xs font-semibold ${
                               selectedSeasonFilter === sNum
-                                ? 'bg-[#dc2626]/20 text-[#ef4444]'
+                                ? 'bg-[#e11d48]/20 text-[#ef4444]'
                                 : 'text-gray-200 hover:bg-white/5'
                             }`}
                           >
@@ -3491,7 +3597,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                       onClick={() => handleSelectEpisode(idx)}
                       className={`min-w-[54px] h-[48px] px-3 rounded-xl text-sm font-semibold flex items-center justify-center shrink-0 transition-all cursor-pointer ${
                         isSelected
-                          ? 'bg-gradient-to-br from-[#dc2626]/30 to-[#7f1d1d]/35 border border-[#dc2626]/60 text-[#ef4444] font-bold shadow-[0_0_12px_rgba(220,38,38,0.2)]'
+                          ? 'bg-gradient-to-br from-[#e11d48]/30 to-[#7f1d1d]/35 border border-[#e11d48]/60 text-[#ef4444] font-bold shadow-[0_0_12px_rgba(220,38,38,0.2)]'
                           : 'bg-[#1b1d21] hover:bg-[#25282e] text-gray-200'
                       }`}
                     >
@@ -3502,7 +3608,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
               </div>
             </section>
 
-            {/* 3. Bottom Navigation Tabs: "For you" and "Comments(36)•" */}
+            {/* 3. Bottom Navigation Tabs: "For you", "Reviews" and "Info & Cast" */}
             <section className="pt-1 space-y-4">
               <div className="flex items-center gap-7 border-b border-white/[0.06]">
                 <button
@@ -3510,11 +3616,11 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                   onClick={() => setBottomTab('forYou')}
                   className="relative pb-2.5 text-base sm:text-lg font-extrabold transition-colors cursor-pointer"
                 >
-                  <span className={bottomTab === 'forYou' ? 'text-white' : 'text-gray-400'}>
+                  <span className={bottomTab === 'forYou' ? 'text-white' : 'text-slate-400'}>
                     For you
                   </span>
                   {bottomTab === 'forYou' && (
-                    <span className="absolute left-0 right-0 bottom-0 h-1 bg-white rounded-full" />
+                    <span className="absolute left-0 right-0 bottom-0 h-1 bg-[#e11d48] rounded-full" />
                   )}
                 </button>
 
@@ -3525,43 +3631,37 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                 >
                   <span
                     className={
-                      bottomTab === 'reviews' ? 'text-white font-extrabold' : 'text-gray-400'
+                      bottomTab === 'reviews' ? 'text-white font-extrabold' : 'text-slate-400'
                     }
                   >
-                    Comments({36 + (customReviewsMap[movie.path]?.length || 0)})
+                    Reviews ({customReviewsMap[movie.path]?.length || 0})
                   </span>
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#ef4444] -mt-2" />
                   {bottomTab === 'reviews' && (
-                    <span className="absolute left-0 right-0 bottom-0 h-1 bg-white rounded-full" />
+                    <span className="absolute left-0 right-0 bottom-0 h-1 bg-[#e11d48] rounded-full" />
                   )}
                 </button>
 
-                {bottomTab === 'infoCast' && (
-                  <button
-                    type="button"
-                    onClick={() => setBottomTab('infoCast')}
-                    className="relative pb-2.5 text-base sm:text-lg font-extrabold text-white cursor-pointer"
-                  >
-                    <span>Info & Cast</span>
-                    <span className="absolute left-0 right-0 bottom-0 h-1 bg-white rounded-full" />
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setBottomTab('infoCast')}
+                  className="relative pb-2.5 text-base sm:text-lg font-medium transition-colors cursor-pointer"
+                >
+                  <span className={bottomTab === 'infoCast' ? 'text-white font-extrabold' : 'text-slate-400'}>
+                    Info &amp; Cast
+                  </span>
+                  {bottomTab === 'infoCast' && (
+                    <span className="absolute left-0 right-0 bottom-0 h-1 bg-[#e11d48] rounded-full" />
+                  )}
+                </button>
               </div>
 
-              {/* TAB 1: "For you" — 3-Column Poster Grid with Top-Right Language Badge & Bottom 1-Line Title */}
+              {/* TAB 1: "For you" */}
               {bottomTab === 'forYou' && (
-                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
+                <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
                   {relatedMovies.slice(0, 12).map((rawRel) => {
                     const rel = normalizeMovieCardItem(rawRel);
-                    const shortLang = /bangla|bengali/i.test(rel.language)
-                      ? 'Bangla'
-                      : /hindi/i.test(rel.language)
-                        ? 'Hindi'
-                        : /korean/i.test(rel.language)
-                          ? 'Korean'
-                          : /tamil|telugu/i.test(rel.language)
-                            ? 'South'
-                            : 'Hindi';
+                    const relPoster = optimizePosterUrl(rel.poster);
+                    const shortLang = formatShortLanguage(rel.language);
                     return (
                       <button
                         key={rel.path + rel.title}
@@ -3578,24 +3678,29 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                           }
                           onSelectMovie(rel);
                         }}
-                        className="group rounded-xl overflow-hidden bg-[#16181c] flex flex-col text-left transition-transform active:scale-95 cursor-pointer"
+                        className="group rounded-xl overflow-hidden bg-[#12151f] border border-white/5 hover:border-[#e11d48]/50 flex flex-col text-left transition-all active:scale-95 cursor-pointer"
                       >
-                        <div className="relative aspect-[2/3] w-full bg-[#101216] overflow-hidden">
-                          {rel.poster && (
+                        <div className="relative aspect-[2/3] w-full bg-[#090b10] overflow-hidden">
+                          {relPoster ? (
                             <img
-                              src={rel.poster}
+                              src={relPoster}
                               alt={rel.title}
                               referrerPolicy="no-referrer"
                               loading="lazy"
+                              decoding="async"
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                             />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center">
+                              <Film className="w-6 h-6 text-rose-400" />
+                            </div>
                           )}
-                          <span className="absolute top-1.5 right-1.5 px-2 py-0.5 rounded bg-black/60 backdrop-blur-[2px] text-[10px] sm:text-[11px] font-medium text-white">
+                          <span className="absolute top-1.5 right-1.5 px-2 py-0.5 rounded bg-black/70 backdrop-blur-xs text-[10px] font-semibold text-white">
                             {shortLang}
                           </span>
                         </div>
-                        <div className="px-2.5 py-2 bg-[#16181c]">
-                          <div className="text-xs sm:text-sm font-medium text-gray-100 truncate">
+                        <div className="px-2.5 py-2">
+                          <div className="text-xs font-semibold text-slate-100 truncate">
                             {rel.title}
                           </div>
                         </div>
@@ -3605,7 +3710,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                 </div>
               )}
 
-              {/* TAB 2: "Comments(36)" — Audience Comments & Rating */}
+              {/* TAB 2: User Reviews (Real Local Persistence Only) */}
               {bottomTab === 'reviews' && (
                 <div className="space-y-4">
                   <form
@@ -3632,10 +3737,10 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                         // ignore
                       }
                     }}
-                    className="bg-[#121418] border border-white/10 rounded-xl p-3.5 space-y-2.5"
+                    className="bg-[#0e1017] border border-white/10 rounded-2xl p-4 space-y-2.5"
                   >
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-gray-200">Leave a Comment</span>
+                      <span className="text-xs font-bold text-slate-200">আপনার রিভিউ লিখুন</span>
                       <div className="flex items-center gap-1">
                         {[1, 2, 3, 4, 5].map((st) => (
                           <button
@@ -3648,67 +3753,57 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                               className={`w-4 h-4 ${
                                 st <= userRatingStars
                                   ? 'text-amber-400 fill-current'
-                                  : 'text-gray-600'
+                                  : 'text-slate-600'
                               }`}
                             />
                           </button>
                         ))}
                       </div>
                     </div>
+                    <input
+                      type="text"
+                      value={userReviewName}
+                      onChange={(e) => setUserReviewName(e.target.value)}
+                      placeholder="আপনার নাম (ঐচ্ছিক)"
+                      className="w-full h-9 px-3 rounded-xl bg-[#161923] border border-white/10 text-xs text-white focus:outline-none focus:border-[#e11d48]"
+                    />
                     <div className="flex gap-2">
                       <input
                         type="text"
                         value={userReviewText}
                         onChange={(e) => setUserReviewText(e.target.value)}
-                        placeholder="Write your comment..."
-                        className="flex-1 h-9 px-3 rounded-lg bg-[#1b1d21] border border-white/10 text-xs text-white focus:outline-none focus:border-[#dc2626]"
+                        placeholder="আপনার মতামত লিখুন..."
+                        className="flex-1 h-9 px-3 rounded-xl bg-[#161923] border border-white/10 text-xs text-white focus:outline-none focus:border-[#e11d48]"
                       />
                       <button
                         type="submit"
-                        className="h-9 px-4 rounded-lg bg-[#dc2626] text-white text-xs font-bold shrink-0"
+                        className="h-9 px-4 rounded-xl bg-[#e11d48] hover:bg-[#be123c] text-white text-xs font-bold shrink-0"
                       >
                         Post
                       </button>
                     </div>
                   </form>
 
-                  <div className="space-y-2.5">
-                    {[
-                      ...(customReviewsMap[movie.path] || []),
-                      {
-                        id: 'c1',
-                        author: 'Tanvir Ahmed',
-                        stars: 5,
-                        text: 'অসাধারণ প্রিন্ট আর একদম বাফারিং ছাড়া স্মুথ চলছে! ১০/১০।',
-                        date: '2h ago',
-                      },
-                      {
-                        id: 'c2',
-                        author: 'Sadia Islam',
-                        stars: 5,
-                        text: 'ভয়েস এবং সাউন্ড কোয়ালিটি একদম ক্লিয়ার। ধন্যবাদ আপলোড করার জন্য।',
-                        date: '5h ago',
-                      },
-                      {
-                        id: 'c3',
-                        author: 'Rohan Khan',
-                        stars: 4,
-                        text: 'Server 1 এ ক্লিক করার সাথে সাথেই প্লে হয়েছে!',
-                        date: '1d ago',
-                      },
-                    ].map((rev) => (
-                      <div
-                        key={rev.id}
-                        className="bg-[#121418] border border-white/[0.06] rounded-xl p-3 space-y-1"
-                      >
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-bold text-white">{rev.author}</span>
-                          <span className="text-[11px] text-gray-400">{rev.date}</span>
+                  {(customReviewsMap[movie.path] || []).length === 0 ? (
+                    <div className="py-8 text-center text-xs text-slate-400 bg-[#0e1017] border border-white/5 rounded-2xl">
+                      এখনো কোনো রিভিউ নেই। প্রথম রিভিউটি আপনিই দিন!
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {(customReviewsMap[movie.path] || []).map((rev) => (
+                        <div
+                          key={rev.id}
+                          className="bg-[#0e1017] border border-white/[0.06] rounded-2xl p-3.5 space-y-1"
+                        >
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-bold text-white">{rev.author}</span>
+                            <span className="text-[11px] text-slate-400">{rev.date}</span>
+                          </div>
+                          <p className="text-xs text-slate-300 leading-relaxed">{rev.text}</p>
                         </div>
-                        <p className="text-xs text-gray-300 leading-relaxed">{rev.text}</p>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -3855,7 +3950,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                           }}
                           className={`h-12 px-2 rounded-xl text-sm font-semibold flex items-center justify-center transition-colors ${
                             isSelected
-                              ? 'bg-gradient-to-br from-[#dc2626]/30 to-[#7f1d1d]/35 border border-[#dc2626]/60 text-[#ef4444] font-bold'
+                              ? 'bg-gradient-to-br from-[#e11d48]/30 to-[#7f1d1d]/35 border border-[#e11d48]/60 text-[#ef4444] font-bold'
                               : 'bg-[#1b1d21] hover:bg-[#25282e] text-gray-200'
                           }`}
                         >

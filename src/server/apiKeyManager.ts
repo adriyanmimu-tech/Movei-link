@@ -36,14 +36,43 @@ export interface KeyAuthResult {
 
 const DATA_DIR = path.join(process.cwd(), '.runtime-store');
 const STORE_PATH = path.join(DATA_DIR, 'api-keys.json');
+const RUNTIME_SECRET_PATH = path.join(DATA_DIR, 'api-secret.key');
 const KEY_PREFIX = 'cp_tr1_';
 
-function getSigningSecret(): string {
-  return (
-    process.env.API_KEY_SECRET ||
-    process.env.TELEGRAM_BOT_TOKEN ||
-    'cinepulse-hd-default-hmac-secret-v1'
+let cachedSigningSecret: string | null = null;
+
+export function getSigningSecret(): string {
+  if (process.env.API_KEY_SECRET && process.env.API_KEY_SECRET.trim().length >= 16) {
+    return process.env.API_KEY_SECRET.trim();
+  }
+  if (cachedSigningSecret) return cachedSigningSecret;
+
+  try {
+    if (fs.existsSync(RUNTIME_SECRET_PATH)) {
+      const stored = fs.readFileSync(RUNTIME_SECRET_PATH, 'utf8').trim();
+      if (stored.length >= 32) {
+        cachedSigningSecret = stored;
+        return stored;
+      }
+    }
+  } catch {
+    // ignore read error
+  }
+
+  const generated = crypto.randomBytes(32).toString('hex');
+  cachedSigningSecret = generated;
+  console.warn(
+    '[ApiKeyManager] API_KEY_SECRET env var not set; generated an ephemeral/local CSPRNG secret. Set API_KEY_SECRET in production!'
   );
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    fs.writeFileSync(RUNTIME_SECRET_PATH, generated, { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    // ignore on read-only fs
+  }
+  return generated;
 }
 
 function signPayloadB64(payloadB64: string): string {

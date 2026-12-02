@@ -45,6 +45,16 @@ const clientDetailCache = new Map<string, { detail: MovieDetailData; ts: number 
 const inFlightDetailPromises = new Map<string, Promise<any>>();
 let isVideoActivelyStarting = false;
 
+function setBoundedEngineCache<K, V>(map: Map<K, V>, key: K, val: V, maxSize: number): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, val);
+  while (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+    else break;
+  }
+}
+
 export function setVideoStartupPriority(active: boolean): void {
   isVideoActivelyStarting = active;
 }
@@ -220,7 +230,10 @@ export function resolveDirectDownloadUrl(rawUrl: string): string {
       const token = rawUrl.slice('/api/go?t='.length).split('&')[0];
       const base64 = token.replace(/-/g, '+').replace(/_/g, '/');
       const padded = base64 + '==='.slice((base64.length + 3) % 4);
-      const decoded = decodeURIComponent(escape(window.atob(padded)));
+      const bin = window.atob(padded);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const decoded = new TextDecoder('utf-8').decode(bytes);
       if (/fifadekho\.com/i.test(decoded)) {
         const isGhPages =
           typeof window !== 'undefined' && window.location.hostname.endsWith('github.io');
@@ -304,6 +317,7 @@ function extractBaseSeriesTitle(rawTitle: string): string {
 const warmedStreamUrls = new Set<string>();
 const preconnectedOrigins = new Set<string>();
 let warmVideoEl: HTMLVideoElement | null = null;
+let warmVideoTimer: number | null = null;
 let hasPrimedHardwareDecoder = false;
 
 function isAppleSafariDevice(): boolean {
@@ -357,12 +371,13 @@ export function warmStreamConnection(streamUrl?: string, primeMediaDecoder = fal
   if (!streamUrl.startsWith('http')) return;
   ensurePreconnectOrigin(streamUrl);
   if (!isVideoActivelyStarting && primeMediaDecoder && !warmedStreamUrls.has(streamUrl)) {
-    warmedStreamUrls.add(streamUrl);
     if (isAppleSafariDevice()) {
-      prewarmMkvStreamMeta(streamUrl);
+      warmedStreamUrls.add(streamUrl);
+      prewarmMkvStreamMeta(streamUrl).then((meta) => {
+        if (!meta) warmedStreamUrls.delete(streamUrl);
+      }).catch(() => warmedStreamUrls.delete(streamUrl));
     } else if (!hasPrimedHardwareDecoder && typeof document !== 'undefined') {
-      // One-time background hardware video decoder & <video> media socket warmup on Android/Desktop
-      // before the user clicks their 1st movie! Stops automatically as soon as metadata is ready.
+      warmedStreamUrls.add(streamUrl);
       hasPrimedHardwareDecoder = true;
       try {
         const v = document.createElement('video');
@@ -383,15 +398,19 @@ export function warmStreamConnection(streamUrl?: string, primeMediaDecoder = fal
         v.addEventListener('error', cleanupWarm, { once: true });
         v.src = streamUrl;
         v.load();
-        window.setTimeout(cleanupWarm, 1100);
+        warmVideoTimer = window.setTimeout(cleanupWarm, 1100);
       } catch {
-        // ignore
+        warmedStreamUrls.delete(streamUrl);
       }
     }
   }
 }
 
 export function stopBackgroundWarmVideo(): void {
+  if (warmVideoTimer !== null) {
+    window.clearTimeout(warmVideoTimer);
+    warmVideoTimer = null;
+  }
   if (warmVideoEl) {
     try {
       warmVideoEl.pause();
@@ -431,7 +450,7 @@ export function getInstantCachedDetail(rawPath: string, rawTitle = ''): MovieDet
   if (!pathKey && !rawTitle) return null;
 
   const mem = clientDetailCache.get(pathKey);
-  if (mem && mem.detail?.episodes?.length) {
+  if (mem && mem.detail?.episodes?.length && Date.now() - mem.ts < 60_000) {
     return mem.detail;
   }
 
@@ -1204,11 +1223,16 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
               : isNewUploadsView || isNewReleasesView
                 ? sortItemsByRecentUpload(mergedRaw)
                 : normalizeMovieCardList(mergedRaw);
-            clientCatalogCache.set(cacheKey, {
-              items: listToStore,
-              maxPage: parsed.maxPage,
-              ts: Date.now(),
-            });
+            setBoundedEngineCache(
+              clientCatalogCache,
+              cacheKey,
+              {
+                items: listToStore,
+                maxPage: parsed.maxPage,
+                ts: Date.now(),
+              },
+              40
+            );
           }
         })
         .catch(() => {});
@@ -1236,7 +1260,7 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
         if (filtered.length >= 6) items = filtered;
       }
       if (items.length > 0) {
-        clientCatalogCache.set(cacheKey, { items, maxPage, ts: Date.now() });
+        setBoundedEngineCache(clientCatalogCache, cacheKey, { items, maxPage, ts: Date.now() }, 40);
         scheduleBackgroundCatalogDetailWarmup(items, nodeId);
         return { ok: true, items, page, maxPage, activeNodeId: nodeId };
       }
@@ -1331,8 +1355,9 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
 
     // 3. Live fetch & cipher decrypt in browser (with cache-busting when isLiveEnrich is true)
     try {
+      let resolvedPath = rawPath || '/';
       let { html, finalOrigin } = await fetchMirrorHtmlClientSide(
-        rawPath || '/',
+        resolvedPath,
         nodeId,
         isLiveEnrich
       );
@@ -1348,14 +1373,15 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
           );
           const { items } = parseClientCatalogHtml(searchRes.html);
           if (items.length > 0) {
-            const resolved = await fetchMirrorHtmlClientSide(items[0].path, nodeId);
+            resolvedPath = items[0].path;
+            const resolved = await fetchMirrorHtmlClientSide(resolvedPath, nodeId);
             html = resolved.html;
             finalOrigin = resolved.finalOrigin;
           }
         }
       }
 
-      const detail = parseClientDetailHtml(html, rawPath, finalOrigin);
+      const detail = parseClientDetailHtml(html, resolvedPath, finalOrigin);
 
       // Multi-season & related episodes discovery from staticDb or live search
       const baseSeriesName = extractBaseSeriesTitle(rawTitle || detail.title);
@@ -1385,7 +1411,7 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
       }
 
       if (detail.episodes.length > 0 || detail.downloadButtons.length > 0) {
-        clientDetailCache.set(rawPath, { detail, ts: Date.now() });
+        setBoundedEngineCache(clientDetailCache, rawPath, { detail, ts: Date.now() }, 60);
         return { ok: true, detail };
       }
     } catch {
@@ -1468,7 +1494,7 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
       for (const rawItem of entry.items.slice(0, 20)) {
         if (rawItem.isAdult || seenPaths.has(rawItem.path)) continue;
         seenPaths.add(rawItem.path);
-        pool.push(normalizeMovieCardItem(rawItem, now));
+        pool.push(normalizeMovieCardItem(rawItem, 0, now));
       }
     }
     if (staticDb?.catalogs) {
@@ -1477,7 +1503,7 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
         for (const rawItem of list.slice(0, 20)) {
           if (rawItem.isAdult || seenPaths.has(rawItem.path)) continue;
           seenPaths.add(rawItem.path);
-          pool.push(normalizeMovieCardItem(rawItem, now));
+          pool.push(normalizeMovieCardItem(rawItem, 0, now));
         }
       }
     }
@@ -1485,7 +1511,7 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
       for (const rawItem of INITIAL_FALLBACK_MOVIES['/'] || []) {
         if (rawItem.isAdult || seenPaths.has(rawItem.path)) continue;
         seenPaths.add(rawItem.path);
-        pool.push(normalizeMovieCardItem(rawItem, now));
+        pool.push(normalizeMovieCardItem(rawItem, 0, now));
       }
     }
 
@@ -1632,12 +1658,39 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
       }
 
       let seasonsData: any[] = [];
-      const seasonsMatch = html.match(/const\s+seasonsData\s*=\s*(\[[\s\S]*?\]);/);
-      if (seasonsMatch?.[1]) {
-        try {
-          seasonsData = JSON.parse(seasonsMatch[1]);
-        } catch {
-          // ignore
+      const seasonsAnchor = html.search(/(?:const|let|var)\s+seasonsData\s*=\s*\[/);
+      if (seasonsAnchor !== -1) {
+        const arrStart = html.indexOf('[', seasonsAnchor);
+        if (arrStart !== -1) {
+          let depth = 0;
+          let inStr = false;
+          let esc = false;
+          let arrEnd = -1;
+          for (let i = arrStart; i < html.length && i < arrStart + 500_000; i++) {
+            const ch = html[i];
+            if (inStr) {
+              if (esc) esc = false;
+              else if (ch === '\\') esc = true;
+              else if (ch === '"') inStr = false;
+              continue;
+            }
+            if (ch === '"') inStr = true;
+            else if (ch === '[') depth++;
+            else if (ch === ']') {
+              depth--;
+              if (depth === 0) {
+                arrEnd = i;
+                break;
+              }
+            }
+          }
+          if (arrEnd !== -1) {
+            try {
+              seasonsData = JSON.parse(html.slice(arrStart, arrEnd + 1));
+            } catch {
+              // ignore
+            }
+          }
         }
       }
 

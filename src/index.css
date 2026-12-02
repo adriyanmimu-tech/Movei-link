@@ -6,10 +6,20 @@
     --font-display: 'Outfit', 'Hind Siliguri', sans-serif;
     --font-sans: 'Plus Jakarta Sans', 'Hind Siliguri', sans-serif;
     --font-mono: 'JetBrains Mono', monospace;
+
+    /* Unified Velvet Crimson Cinema Design Tokens */
+    --cp-bg: #07080c;
+    --cp-surface: #0e1017;
+    --cp-elevated: #161923;
+    --cp-border: rgba(255, 255, 255, 0.08);
+    --cp-accent: #e11d48;
+    --cp-accent-hover: #be123c;
+    --cp-accent-soft: rgba(225, 29, 72, 0.16);
+    --cp-gold: #f59e0b;
   }
 
   html {
-    background-color: #0c0e12;
+    background-color: var(--cp-bg);
     color: #f1f5f9;
     overflow-x: clip;
     overscroll-behavior-x: none;
@@ -19,7 +29,8 @@
 
   body {
     font-family: var(--font-sans);
-    background-color: #0c0e12;
+    background-color: var(--cp-bg);
+    background-image: radial-gradient(circle at 50% -10%, rgba(225, 29, 72, 0.09), transparent 45%);
     color: #f1f5f9;
     margin: 0;
     padding: 0;
@@ -45,7 +56,7 @@
   input, textarea, select {
     color: #ffffff;
     -webkit-text-fill-color: #ffffff;
-    caret-color: #00e68a;
+    caret-color: #e11d48;
   }
 
   input::placeholder, textarea::placeholder {
@@ -58,7 +69,7 @@
   input:-webkit-autofill:hover,
   input:-webkit-autofill:focus {
     -webkit-text-fill-color: #ffffff !important;
-    -webkit-box-shadow: 0 0 0px 1000px #151924 inset !important;
+    -webkit-box-shadow: 0 0 0px 1000px #161923 inset !important;
     transition: background-color 5000s ease-in-out 0s;
   }
 }
@@ -93,10 +104,33 @@ video::-webkit-media-text-track-region {
   -webkit-overflow-scrolling: touch;
 }
 
+.glass-panel {
+  background: rgba(14, 16, 23, 0.85);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.glass-card {
+  background: linear-gradient(180deg, rgba(22, 25, 35, 0.72) 0%, rgba(14, 16, 23, 0.92) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
 .pb-safe {
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
 }
 
 .pt-safe {
   padding-top: max(0px, env(safe-area-inset-top));
+}
+
+@keyframes cp-shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(90deg, #0e1017 25%, #1a1e2b 50%, #0e1017 75%);
+  background-size: 200% 100%;
+  animation: cp-shimmer 1.6s infinite linear;
 }
