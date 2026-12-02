@@ -29,8 +29,6 @@ import {
 
 const MIRROR_ORIGINS = [
   'https://jq4psw.movielinkbd.de',
-  'https://cmyyhb.movielinkbd.at',
-  'https://4yer8f.movielinkbd.at',
 ];
 
 function promoteLiveMirrorOrigin(origin?: string): void {
@@ -53,6 +51,15 @@ const CORS_BRIDGES = [
   (targetUrl: string) =>
     `https://allorigins.hexlet.app/raw?url=${encodeURIComponent(targetUrl)}`,
 ];
+
+export function hasStaleStaticDetail(detail?: MovieDetailData | null): boolean {
+  if (!detail?.episodes?.length) return false;
+  const srcs = detail.episodes[0]?.sources || [];
+  if (srcs.length === 0) return false;
+  // Legacy static-db MovieLinkBD entries used https://fsldownload.com/p/... tokens that expired;
+  // live streams use fsl-cdn.fsldownload-worker.workers.dev or inepulse-edge.../api/mb-stream.mp4
+  return srcs.every((s) => /^https?:\/\/fsldownload\.com\/p\//i.test(s.url || ''));
+}
 
 interface StaticDbSnapshot {
   generatedAt: number;
@@ -232,18 +239,10 @@ async function loadStaticDb(): Promise<StaticDbSnapshot | null> {
   return staticDbPromise;
 }
 
-// Preconnect direct video CDN immediately on startup; only load static-db.json on static GitHub Pages
-// so mobile network bandwidth is NEVER choked by 37MB of background shard downloads!
+// Preconnect live video CDN & Edge Worker immediately on startup without polluting live cache with dead static-db tokens
 if (typeof window !== 'undefined') {
-  ensurePreconnectOrigin('https://fsldownload.com');
-  if (window.location.hostname.endsWith('github.io')) {
-    loadStaticDb().then((db) => {
-      const homeItems = db?.catalogs?.['/'] || INITIAL_FALLBACK_MOVIES['/'] || [];
-      if (homeItems.length > 0) {
-        scheduleBackgroundCatalogDetailWarmup(homeItems, 'node-alpha');
-      }
-    });
-  }
+  ensurePreconnectOrigin('https://inepulse-edge.siamvai9474737.workers.dev');
+  ensurePreconnectOrigin('https://fsl-cdn.fsldownload-worker.workers.dev');
 }
 
 export function resolveDirectDownloadUrl(rawUrl: string): string {
@@ -473,9 +472,18 @@ export function getInstantCachedDetail(rawPath: string, rawTitle = ''): MovieDet
   if (!pathKey && !rawTitle) return null;
 
   const mem = clientDetailCache.get(pathKey);
-  if (mem && mem.detail?.episodes?.length && Date.now() - mem.ts < 60_000) {
+  if (
+    mem &&
+    mem.detail?.episodes?.length &&
+    Date.now() - mem.ts < 600_000 &&
+    !hasStaleStaticDetail(mem.detail)
+  ) {
     return mem.detail;
   }
+
+  // Only serve static-db details synchronously when offline; online sessions resolve fresh live MP4s
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  if (!isOffline) return null;
 
   if (loadedStaticDb?.details) {
     if (pathKey && loadedStaticDb.details[pathKey]?.episodes?.length) {
@@ -526,41 +534,26 @@ export function prefetchMovieDetails(
     return;
   }
 
-  loadShardForMovie(pathKey, rawTitle)
-    .then((shardHit) => {
-      if (shardHit && shardHit.episodes?.length) {
-        warmDetailFirstStream(shardHit, primeMediaDecoder);
-        return;
+  // Skip prefetching stale static shards online; pre-warm live streams via universalApiFetch instead
+  if (!pathKey || inFlightDetailPromises.has(pathKey) || isVideoActivelyStarting) return;
+  const params = new URLSearchParams({
+    path: pathKey,
+    title: rawTitle,
+    node: nodeId,
+  });
+  const p = universalApiFetch(`/api/details?${params.toString()}`)
+    .then((json) => {
+      if (json?.ok && json?.detail?.episodes?.length) {
+        clientDetailCache.set(pathKey, { detail: json.detail, ts: Date.now() });
+        warmDetailFirstStream(json.detail, primeMediaDecoder);
       }
-      // If not in static shards (e.g. a brand-new live upload), prefetch /api/details into clientDetailCache!
-      if (!pathKey || inFlightDetailPromises.has(pathKey) || isVideoActivelyStarting) return;
-      const params = new URLSearchParams({
-        path: pathKey,
-        title: rawTitle,
-        node: nodeId,
-      });
-      const p = fetch(`/api/details?${params.toString()}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((json) => {
-          if (json?.ok && json?.detail?.episodes?.length) {
-            for (const ep of json.detail.episodes || []) {
-              for (const src of ep.sources || []) {
-                if (src.downloadUrl) src.downloadUrl = resolveDirectDownloadUrl(src.downloadUrl);
-              }
-            }
-            clientDetailCache.set(pathKey, { detail: json.detail, ts: Date.now() });
-            indexDetailsIntoMemory({ [pathKey]: json.detail });
-            warmDetailFirstStream(json.detail, false);
-          }
-          return json;
-        })
-        .catch(() => null)
-        .finally(() => {
-          inFlightDetailPromises.delete(pathKey);
-        });
-      inFlightDetailPromises.set(pathKey, p);
+      return json;
     })
-    .catch(() => {});
+    .catch(() => null)
+    .finally(() => {
+      inFlightDetailPromises.delete(pathKey);
+    });
+  inFlightDetailPromises.set(pathKey, p);
 }
 
 function scheduleBackgroundCatalogDetailWarmup(items: MovieCardItem[], nodeId: string): void {
@@ -574,13 +567,6 @@ function scheduleBackgroundCatalogDetailWarmup(items: MovieCardItem[], nodeId: s
     }, 15 + idx * 45);
   });
 }
-
-const NODE_ORIGIN_MAP: Record<string, string> = {
-  'node-alpha': 'https://cmyyhb.movielinkbd.at',
-  'node-beta': 'https://4yer8f.movielinkbd.at',
-  'node-gamma': 'https://cmyyhb.movielinkbd.at',
-  'node-delta': 'https://4yer8f.movielinkbd.at',
-};
 
 async function fetchMirrorHtmlClientSide(
   relativePath: string,
@@ -598,33 +584,36 @@ async function fetchMirrorHtmlClientSide(
     cleanPath = `${cleanPath}${sep}_live=${Math.floor(Date.now() / 30000)}`;
   }
 
-  const preferredOrigin = NODE_ORIGIN_MAP[preferredNodeId] || MIRROR_ORIGINS[0];
-  const orderedOrigins = [
-    preferredOrigin,
-    ...MIRROR_ORIGINS.filter((o) => o !== preferredOrigin),
-  ];
+  void preferredNodeId;
+  const orderedOrigins = [...MIRROR_ORIGINS];
 
-  // Try primary origin first without flooding duplicate CORS bridge requests, with a generous 10s timeout for 370KB HTML pages
+  // Try live mirrors via CORS bridge (with 1 quick retry for large PD2/series HTML pages)
   for (const origin of orderedOrigins) {
     const targetUrl = `${origin}${cleanPath}`;
     const url = CORS_BRIDGES[0](targetUrl);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10000);
-    try {
-      const res = await fetch(url, { signal: controller.signal });
-      if (!res.ok) throw new Error('Bad status');
-      const html = await res.text();
-      if (
-        html &&
-        html.length > 800 &&
-        (html.includes('movie-card') || html.includes('mlbdInlinePlayerData'))
-      ) {
-        return { html, finalOrigin: origin };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      try {
+        const res = await fetch(url, { signal: controller.signal });
+        if (!res.ok) throw new Error('Bad status');
+        const html = await res.text();
+        if (
+          html &&
+          html.length > 500 &&
+          (html.includes('movie-card') ||
+            html.includes('mlbdInlinePlayerData') ||
+            html.includes('mlbdHdFrame') ||
+            html.includes('window.__PD2') ||
+            html.includes('mlbdEpisodeDownloads'))
+        ) {
+          return { html, finalOrigin: origin };
+        }
+      } catch {
+        // retry once cleanly
+      } finally {
+        clearTimeout(timer);
       }
-    } catch {
-      // try backup origin
-    } finally {
-      clearTimeout(timer);
     }
   }
   throw new Error('Client mirror bridges unreachable');
@@ -993,6 +982,195 @@ function parseClientDetailHtml(html: string, itemPath: string, origin: string): 
   };
 }
 
+function extractBalancedJsonObjectClient(html: string, marker: string): any | null {
+  const mIdx = html.indexOf(marker);
+  if (mIdx === -1) return null;
+  const braceStart = html.indexOf('{', mIdx);
+  if (braceStart === -1) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = braceStart; i < html.length; i++) {
+    const ch = html[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0) {
+        try {
+          return JSON.parse(html.slice(braceStart, i + 1));
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+async function parseClientDetailWithPd2(
+  html: string,
+  itemPath: string,
+  origin: string,
+  nodeId: string
+): Promise<MovieDetailData> {
+  const detail = parseClientDetailHtml(html, itemPath, origin);
+  if (detail.episodes.length > 0) return detail;
+
+  const frameMatch =
+    html.match(/<iframe[^>]*id=["']mlbdHdFrame["'][^>]*src=["']([^"']+)["']/i) ||
+    html.match(/<iframe[^>]*src=["'](\/p\/[^"']+)["']/i);
+  if (!frameMatch?.[1]) return detail;
+
+  try {
+    const frameSrc = frameMatch[1].trim();
+    const embedUrl = frameSrc.startsWith('http')
+      ? frameSrc
+      : `${origin}${frameSrc.startsWith('/') ? '' : '/'}${frameSrc}`;
+    const { html: pHtml } = await fetchMirrorHtmlClientSide(frameSrc, nodeId, false);
+    const pd2 = extractBalancedJsonObjectClient(pHtml, 'window.__PD2');
+    if (!pd2 || typeof pd2 !== 'object') return detail;
+
+    const rawLangs = Array.isArray(pd2.langs)
+      ? pd2.langs.map((l: any) => sanitizeBrandText(String(l))).join(', ')
+      : typeof pd2.langs === 'string'
+        ? sanitizeBrandText(pd2.langs)
+        : '';
+    const langLabel = rawLangs || detail.language || 'Multi Audio';
+
+    const buildPd2Sources = (
+      mp4Url: string,
+      entryTitle: string,
+      idPrefix: string,
+      allowEmbedFallback: boolean
+    ): StreamSource[] => {
+      const srcs: StreamSource[] = [];
+      if (mp4Url && mp4Url.startsWith('http')) {
+        srcs.push({
+          id: `${idPrefix}-mp4`,
+          quality: 720,
+          qualityLabel: 'Direct HD MP4',
+          audio: langLabel,
+          audioLanguages: [langLabel],
+          provider: 'MovieLinkBD Cloud MP4',
+          url: mp4Url,
+          downloadUrl: mp4Url,
+          type: 'mp4',
+          name: `${entryTitle} (Direct HD MP4)`,
+        });
+      }
+      if (allowEmbedFallback && embedUrl.startsWith('http')) {
+        srcs.push({
+          id: `${idPrefix}-embed`,
+          quality: 1080,
+          qualityLabel: 'HD Adaptive Player',
+          audio: langLabel,
+          audioLanguages: [langLabel],
+          provider: 'MovieLinkBD Stream Player',
+          url: embedUrl,
+          downloadUrl: mp4Url || detail.downloadButtons[0]?.url || embedUrl,
+          type: 'embed',
+          name: `${entryTitle} (HD Adaptive Player)`,
+        });
+      }
+      return srcs;
+    };
+
+    const pd2Episodes: EpisodeItem[] = [];
+    if (Array.isArray(pd2.episodes) && pd2.episodes.length > 0) {
+      const rawEps = pd2.episodes.filter(
+        (ep: any) =>
+          ep &&
+          (ep.mp4 || ep.master) &&
+          !(
+            Number(ep.number) === 0 &&
+            /^(series|all)$/i.test(String(ep.label || '').trim()) &&
+            pd2.episodes.length > 1
+          )
+      );
+      const listToUse = rawEps.length > 0 ? rawEps : pd2.episodes;
+      listToUse.forEach((ep: any, idx: number) => {
+        const epNum = Number(ep.number) > 0 ? Number(ep.number) : idx + 1;
+        const epEnd = Number(ep.num_end) >= epNum ? Number(ep.num_end) : epNum;
+        const seasonNum = Number(ep.season) > 0 ? Number(ep.season) : null;
+        const epLabel = sanitizeBrandText(String(ep.label || `Episode ${epNum}`));
+        const mp4Url = String(ep.mp4 || (listToUse.length === 1 ? pd2.mp4 || '' : ''));
+        const sources = buildPd2Sources(
+          mp4Url,
+          `${detail.title} - ${epLabel}`,
+          `pd2-ep-${seasonNum || 1}-${epNum}-${idx}`,
+          listToUse.length === 1 || idx === 0 || !mp4Url
+        );
+        if (sources.length > 0) {
+          pd2Episodes.push({
+            id: `pd2-ep-${seasonNum || 1}-${epNum}-${idx}`,
+            label: epLabel,
+            number: epNum,
+            rangeStart: epNum,
+            rangeEnd: epEnd,
+            season: seasonNum,
+            kind: listToUse.length === 1 && epNum <= 1 ? 'movie' : 'episode',
+            sources,
+          });
+        }
+      });
+
+      pd2Episodes.sort((a, b) => {
+        const sA = a.season ?? 0;
+        const sB = b.season ?? 0;
+        if (sA !== sB) return sA - sB;
+        return (a.rangeStart ?? a.number ?? 0) - (b.rangeStart ?? b.number ?? 0);
+      });
+    } else if (pd2.mp4 || pd2.master) {
+      const sources = buildPd2Sources(String(pd2.mp4 || ''), detail.title, 'pd2-movie-main', true);
+      if (sources.length > 0) {
+        pd2Episodes.push({
+          id: 'pd2-movie-main',
+          label: 'Full Movie',
+          number: 1,
+          rangeStart: 1,
+          rangeEnd: 1,
+          season: null,
+          kind: 'movie',
+          sources,
+        });
+      }
+    }
+
+    const extraDownloads: DirectDownloadButton[] = [...detail.downloadButtons];
+    const firstMp4 = pd2Episodes[0]?.sources?.find((s) => s.type === 'mp4')?.url;
+    if (firstMp4 && !extraDownloads.some((d) => d.url === firstMp4)) {
+      extraDownloads.unshift({
+        label: 'Direct Fast MP4 Download',
+        url: firstMp4,
+        quality: 'HD MP4',
+        size: '',
+      });
+    }
+
+    if (pd2Episodes.length > 0) {
+      return {
+        ...detail,
+        poster: detail.poster || String(pd2.poster || ''),
+        language: rawLangs || detail.language,
+        typeBadge: pd2Episodes.length > 1 || itemPath.includes('/series/') ? 'SERIES' : detail.typeBadge,
+        episodes: pd2Episodes,
+        downloadButtons: extraDownloads,
+      };
+    }
+  } catch {
+    // ignore PD2 failure
+  }
+
+  return detail;
+}
+
 /**
  * Universal API Fetcher:
  * - On Node.js server (AI Studio / Cloud Run / Render), uses `/api/...`
@@ -1011,7 +1189,12 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
     const rawPath = (parsedUrl.searchParams.get('path') || '').trim();
     const rawTitle = (parsedUrl.searchParams.get('title') || '').trim();
     const mem = rawPath ? clientDetailCache.get(rawPath) : undefined;
-    if (mem && Date.now() - mem.ts < 60_000 && mem.detail?.episodes?.length) {
+    if (
+      mem &&
+      Date.now() - mem.ts < 600_000 &&
+      mem.detail?.episodes?.length &&
+      !hasStaleStaticDetail(mem.detail)
+    ) {
       return { ok: true, cached: true, detail: mem.detail };
     }
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -1332,32 +1515,41 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
     const isLiveEnrich = parsedUrl.searchParams.get('enrich') === '1';
 
     const cachedDetail = clientDetailCache.get(rawPath);
-    if (!isLiveEnrich && cachedDetail && Date.now() - cachedDetail.ts < 60_000) {
+    if (
+      !isLiveEnrich &&
+      cachedDetail &&
+      Date.now() - cachedDetail.ts < 600_000 &&
+      cachedDetail.detail?.episodes?.length &&
+      !hasStaleStaticDetail(cachedDetail.detail)
+    ) {
       return { ok: true, detail: cachedDetail.detail };
     }
 
-    // 1. Primary Live Engine: CinePulse Unified Edge API (returns CORS-206 MP4 proxyUrl streams!)
-    try {
-      const edgeDetail = await fetchEdgeDetails({ path: rawPath, title: rawTitle });
-      if (edgeDetail && (edgeDetail.episodes.length > 0 || edgeDetail.downloadButtons.length > 0)) {
-        setBoundedEngineCache(clientDetailCache, rawPath || edgeDetail.url, { detail: edgeDetail, ts: Date.now() }, 60);
-        return { ok: true, detail: edgeDetail };
-      }
-    } catch {
-      // fall through
-    }
-
+    // 1. Direct MovieBox items (/mb/...) always resolve via CinePulse Unified Edge API
     if (rawPath.startsWith('/mb/')) {
+      try {
+        const edgeDetail = await fetchEdgeDetails({ path: rawPath, title: rawTitle });
+        if (edgeDetail && (edgeDetail.episodes.length > 0 || edgeDetail.downloadButtons.length > 0)) {
+          setBoundedEngineCache(
+            clientDetailCache,
+            rawPath || edgeDetail.url,
+            { detail: edgeDetail, ts: Date.now() },
+            60
+          );
+          return { ok: true, detail: edgeDetail };
+        }
+      } catch {
+        // fall through
+      }
       return { ok: false, error: 'Unable to load stream metadata' };
     }
 
-    const staticDb = await loadStaticDb();
     const attachRelatedSeasons = (detailObj: MovieDetailData): MovieDetailData => {
       if (detailObj.relatedSeasons && detailObj.relatedSeasons.length > 0) return detailObj;
       const baseSeriesName = extractBaseSeriesTitle(rawTitle || detailObj.title);
-      if (baseSeriesName && baseSeriesName.length >= 3) {
+      if (baseSeriesName && baseSeriesName.length >= 3 && loadedStaticDb?.catalogs) {
         const baseLower = baseSeriesName.toLowerCase();
-        const allKnownItems = Object.values(staticDb?.catalogs || {}).flat();
+        const allKnownItems = Object.values(loadedStaticDb.catalogs).flat();
         const matchingSeasons = allKnownItems.filter((item) => {
           const itemBase = extractBaseSeriesTitle(item.title).toLowerCase();
           return (
@@ -1382,15 +1574,29 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
       return detailObj;
     };
 
-    // 2. Live MovieLinkBD mirror scrape (using auto-discovered mirror like jq4psw.movielinkbd.de)
+    // Launch Unified Edge lookup in parallel as a fast zero-wait fallback if MovieLinkBD mirror stalls
+    const edgeFallbackPromise = rawTitle
+      ? fetchEdgeDetails({ path: rawPath, title: rawTitle }).catch(() => null)
+      : Promise.resolve(null);
+
+    // 2. Live MovieLinkBD mirror scrape (parses both __PD2 /p/ iframe MP4s and legacy inline cipher)
+    let mlbdEmbedOnlyDetail: MovieDetailData | null = null;
     try {
       let resolvedPath = rawPath || '/';
-      let { html, finalOrigin } = await fetchMirrorHtmlClientSide(
-        resolvedPath,
-        nodeId,
-        isLiveEnrich
-      );
-      if (!html.includes('mlbdInlinePlayerData') && rawTitle) {
+      let html = '';
+      let finalOrigin = MIRROR_ORIGINS[0];
+      try {
+        const fetched = await fetchMirrorHtmlClientSide(resolvedPath, nodeId, isLiveEnrich);
+        html = fetched.html;
+        finalOrigin = fetched.finalOrigin;
+      } catch {
+        html = '';
+      }
+
+      const hasPlayerMarkup = (doc: string) =>
+        doc.includes('mlbdInlinePlayerData') || doc.includes('mlbdHdFrame');
+
+      if (!hasPlayerMarkup(html) && rawTitle) {
         const cleanQuery = extractBaseSeriesTitle(rawTitle)
           .split(/\s+/)
           .slice(0, 4)
@@ -1402,33 +1608,58 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
           );
           const { items } = parseClientCatalogHtml(searchRes.html);
           if (items.length > 0) {
-            resolvedPath = items[0].path;
-            const resolved = await fetchMirrorHtmlClientSide(resolvedPath, nodeId);
+            const wantKey = normalizeLookupTitleKey(rawTitle);
+            const bestMatch =
+              items.find((it) => normalizeLookupTitleKey(it.title) === wantKey) || items[0];
+            resolvedPath = bestMatch.path;
+            const resolved = await fetchMirrorHtmlClientSide(resolvedPath, nodeId, isLiveEnrich);
             html = resolved.html;
             finalOrigin = resolved.finalOrigin;
           }
         }
       }
 
-      const detail = parseClientDetailHtml(html, resolvedPath, finalOrigin);
-
-      if (detail.episodes.length > 0 || detail.downloadButtons.length > 0) {
-        const withSeasons = attachRelatedSeasons(detail);
-        setBoundedEngineCache(clientDetailCache, rawPath, { detail: withSeasons, ts: Date.now() }, 60);
-        return { ok: true, detail: withSeasons };
+      if (html) {
+        const detail = await parseClientDetailWithPd2(html, resolvedPath, finalOrigin, nodeId);
+        const hasDirectMp4 = detail.episodes.some((ep) =>
+          ep.sources?.some((s) => s.type !== 'embed' && !/^https?:\/\/fsldownload\.com\/p\//i.test(s.url || ''))
+        );
+        if (detail.episodes.length > 0 && hasDirectMp4) {
+          const withSeasons = attachRelatedSeasons(detail);
+          setBoundedEngineCache(clientDetailCache, rawPath, { detail: withSeasons, ts: Date.now() }, 60);
+          return { ok: true, detail: withSeasons };
+        }
+        if (detail.episodes.length > 0) {
+          mlbdEmbedOnlyDetail = attachRelatedSeasons(detail);
+        }
       }
     } catch {
-      // fallback below
+      // fall through to Unified Edge API backup
     }
 
-    // 3. Offline/Fallback: check staticDb & shard
-    const shardHit = await loadShardForMovie(rawPath, rawTitle);
-    if (shardHit && shardHit.episodes?.length) {
-      return { ok: true, detail: attachRelatedSeasons(shardHit) };
+    // 3. CinePulse Unified Edge API fallback (matches MovieLinkBD titles against live MovieBox CORS MP4s!)
+    const edgeDetail = await edgeFallbackPromise;
+    if (edgeDetail && edgeDetail.episodes.length > 0) {
+      const withSeasons = attachRelatedSeasons(edgeDetail);
+      setBoundedEngineCache(clientDetailCache, rawPath, { detail: withSeasons, ts: Date.now() }, 60);
+      return { ok: true, detail: withSeasons };
     }
-    const instantFallback = getInstantCachedDetail(rawPath, rawTitle);
-    if (instantFallback && instantFallback.episodes?.length) {
-      return { ok: true, detail: attachRelatedSeasons(instantFallback) };
+
+    if (mlbdEmbedOnlyDetail) {
+      setBoundedEngineCache(clientDetailCache, rawPath, { detail: mlbdEmbedOnlyDetail, ts: Date.now() }, 60);
+      return { ok: true, detail: mlbdEmbedOnlyDetail };
+    }
+
+    // 4. Offline-only fallback: staticDb & shard
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const shardHit = await loadShardForMovie(rawPath, rawTitle);
+      if (shardHit && shardHit.episodes?.length) {
+        return { ok: true, detail: attachRelatedSeasons(shardHit) };
+      }
+      const instantFallback = getInstantCachedDetail(rawPath, rawTitle);
+      if (instantFallback && instantFallback.episodes?.length) {
+        return { ok: true, detail: attachRelatedSeasons(instantFallback) };
+      }
     }
 
     return { ok: false, error: 'Unable to load stream metadata' };

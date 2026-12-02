@@ -39,6 +39,7 @@ import type {
 } from '../types/cinema';
 import {
   getInstantCachedDetail,
+  hasStaleStaticDetail,
   loadShardForMovie,
   prefetchMovieDetails,
   setVideoStartupPriority,
@@ -666,6 +667,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
     setUseHlsBridge(isAppleWebKitDevice());
     hasTriedNativeRef.current = !isAppleWebKitDevice();
     hasTriedBridgeRef.current = isAppleWebKitDevice();
+    hasTriedEdgeRecoveryRef.current = false;
     setPlayerMode('stream');
     setVideoError(false);
     setHasStartedPlayback(false);
@@ -725,6 +727,9 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
             if (!cancelled && data?.ok && data?.detail?.episodes?.length) {
               setDetail((prev) => {
                 if (!prev || !prev.episodes?.length) return data.detail;
+                if (hasStaleStaticDetail(prev) && !hasStaleStaticDetail(data.detail)) {
+                  return data.detail;
+                }
                 if (data.detail.episodes.length > prev.episodes.length) {
                   const newEpisodes = data.detail.episodes.slice(prev.episodes.length);
                   return { ...prev, episodes: [...prev.episodes, ...newEpisodes] };
@@ -1201,6 +1206,48 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
     isEmbedSource,
   ]);
 
+  const attemptLiveStreamRecovery = (resumeAt: number): boolean => {
+    if (hasTriedEdgeRecoveryRef.current || !movie?.title) return false;
+    hasTriedEdgeRecoveryRef.current = true;
+    setIsBuffering(true);
+    const recoverParams = new URLSearchParams({
+      path: movie.path || movie.url || '',
+      title: effectiveDetail?.title || movie.title,
+      node: activeNodeId,
+      enrich: '1',
+    });
+    universalApiFetch(`/api/details?${recoverParams.toString()}`)
+      .then(async (res) => {
+        let recovered: MovieDetailData | null =
+          res?.ok && res?.detail?.episodes?.length ? res.detail : null;
+        if (!recovered || hasStaleStaticDetail(recovered)) {
+          recovered = await fetchEdgeDetails({ title: effectiveDetail?.title || movie.title });
+        }
+        if (recovered && recovered.episodes?.length) {
+          const targetEpIdx = Math.min(selectedEpIdx, recovered.episodes.length - 1);
+          const targetSources = recovered.episodes[targetEpIdx]?.sources || [];
+          if (resumeAt > 3) {
+            pendingResumeSecRef.current = resumeAt;
+          }
+          setDetail(recovered);
+          setUseHlsBridge(false);
+          hasTriedBridgeRef.current = false;
+          setFailedSourceIndices([]);
+          setSelectedEpIdx(targetEpIdx);
+          setSelectedSourceIdx(pickBestSourceIndexForNet(targetSources, autoNetQuality));
+          setVideoError(false);
+        } else {
+          setIsBuffering(false);
+          setVideoError(true);
+        }
+      })
+      .catch(() => {
+        setIsBuffering(false);
+        setVideoError(true);
+      });
+    return true;
+  };
+
   // Client-Side In-Browser Turbo Micro-Chunk MKV-to-MP4 Engine (700KB Instant Start + 650KB Exact Cues Seek)
   useEffect(() => {
     const rawUrl = activeSource?.url || '';
@@ -1297,6 +1344,10 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
           setUseHlsBridge(false);
           setFailedSourceIndices([]);
           setSelectedSourceIdx(0);
+          return;
+        }
+        // Auto-heal expired static/MovieLinkBD streams via live PD2 mirror & Unified Edge API
+        if (attemptLiveStreamRecovery(Math.max(currentTime, lastRecordedSecondRef.current))) {
           return;
         }
         setIsBuffering(false);
@@ -1886,27 +1937,8 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
       return;
     }
 
-    // 3. Auto-heal expired static/MovieLinkBD streams by querying live Unified Edge API by title!
-    if (!hasTriedEdgeRecoveryRef.current && movie?.title) {
-      hasTriedEdgeRecoveryRef.current = true;
-      setIsBuffering(true);
-      fetchEdgeDetails({ title: effectiveDetail?.title || movie.title })
-        .then((recovered) => {
-          if (recovered && recovered.episodes?.length) {
-            setDetail(recovered);
-            setFailedSourceIndices([]);
-            setSelectedEpIdx(0);
-            setSelectedSourceIdx(0);
-            setVideoError(false);
-          } else {
-            setIsBuffering(false);
-            setVideoError(true);
-          }
-        })
-        .catch(() => {
-          setIsBuffering(false);
-          setVideoError(true);
-        });
+    // 3. Auto-heal expired static/MovieLinkBD streams via live PD2 mirror & Unified Edge API
+    if (attemptLiveStreamRecovery(resumeAt)) {
       return;
     }
 
