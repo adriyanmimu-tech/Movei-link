@@ -343,8 +343,13 @@ export const TOP_10_THIS_WEEK_ITEMS: MovieCardItem[] = [
 ];
 
 export const ALL_CATEGORIES: CategoryOption[] = [
-  // Featured Zones
+  // Featured Zones & OTT Channels
   { label: 'Trending Now', bnLabel: 'হট ও সদ্য আপলোড', path: '/', group: 'zone' },
+  { label: 'Chorki Original', bnLabel: 'চরকি বাংলা অরিজিনাল', path: '/ott/chorki', group: 'zone' },
+  { label: 'Hoichoi Originals', bnLabel: 'হইচই বাংলা সিরিজ', path: '/ott/hoichoi', group: 'zone' },
+  { label: 'Netflix Hits', bnLabel: 'নেটফ্লিক্স স্পেশাল', path: '/ott/netflix', group: 'zone' },
+  { label: 'Prime Video', bnLabel: 'প্রাইম ভিডিও', path: '/ott/prime', group: 'zone' },
+  { label: 'Short Drama / Midnight', bnLabel: 'শর্ট ড্রামা ও মিডনাইট', path: '/web/midnight', group: 'zone' },
   { label: 'Anime Zone', bnLabel: 'অ্যানিমে জোন', path: '/anime', group: 'zone' },
   { label: 'Ongoing Series', bnLabel: 'চলমান সিরিজ', path: '/ongoing', group: 'zone' },
   { label: 'K/J/C-Drama', bnLabel: 'কোরিয়ান ও চায়নিজ ড্রামা', path: '/drama', group: 'zone' },

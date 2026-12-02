@@ -48,6 +48,7 @@ import {
 } from '../services/liveClientEngine';
 import Hls from 'hls.js';
 import { IosMkvStreamController } from '../services/mkvIosClientRemuxer';
+import { fetchEdgeDetails } from '../services/unifiedEdgeApi';
 import {
   buildVttFromCues,
   ensureBanglaTranslationAroundTime,
@@ -481,6 +482,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
   const hasAppliedIntroSkipRef = useRef<boolean>(false);
   const hasTriedNativeRef = useRef<boolean>(false);
   const hasTriedBridgeRef = useRef<boolean>(false);
+  const hasTriedEdgeRecoveryRef = useRef<boolean>(false);
   const miniMouseCleanupRef = useRef<(() => void) | null>(null);
 
   // Floating Mini-Player Position & Resizable Width State
@@ -1857,7 +1859,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
 
   const handleVideoError = () => {
     const resumeAt = Math.max(currentTime, lastRecordedSecondRef.current);
-    // 1. Automatically fall back to next available H.264 stream (e.g. 720p or 480p) if current source fails
+    // 1. Automatically fall back to next available stream if current source fails
     const nextFailed = Array.from(new Set([...failedSourceIndices, selectedSourceIdx]));
     setFailedSourceIndices(nextFailed);
 
@@ -1881,6 +1883,30 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
       setFailedSourceIndices([]);
       setSelectedSourceIdx(pickBestSourceIndexForNet(sources, true));
       setVideoError(false);
+      return;
+    }
+
+    // 3. Auto-heal expired static/MovieLinkBD streams by querying live Unified Edge API by title!
+    if (!hasTriedEdgeRecoveryRef.current && movie?.title) {
+      hasTriedEdgeRecoveryRef.current = true;
+      setIsBuffering(true);
+      fetchEdgeDetails({ title: effectiveDetail?.title || movie.title })
+        .then((recovered) => {
+          if (recovered && recovered.episodes?.length) {
+            setDetail(recovered);
+            setFailedSourceIndices([]);
+            setSelectedEpIdx(0);
+            setSelectedSourceIdx(0);
+            setVideoError(false);
+          } else {
+            setIsBuffering(false);
+            setVideoError(true);
+          }
+        })
+        .catch(() => {
+          setIsBuffering(false);
+          setVideoError(true);
+        });
       return;
     }
 

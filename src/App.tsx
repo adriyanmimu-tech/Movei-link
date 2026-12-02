@@ -707,7 +707,7 @@ export default function App() {
   const top10ThisWeekItems = useMemo(() => {
     const merged: MovieCardItem[] = [];
     const seen = new Set<string>();
-    const combined = normalizeMovieCardList([...TOP_10_THIS_WEEK_ITEMS, ...displayedItems]);
+    const combined = normalizeMovieCardList([...displayedItems, ...TOP_10_THIS_WEEK_ITEMS]);
     for (const item of combined) {
       const tk = item.title.toLowerCase().replace(/[^a-z0-9]/g, '');
       if (!seen.has(item.path) && !seen.has(tk) && item.poster) {
@@ -723,7 +723,12 @@ export default function App() {
   const last24hItems = useMemo(() => {
     const recentPool: MovieCardItem[] = [];
     const seen = new Set<string>();
-    const combined = sortItemsByRecentUpload([...items, ...TOP_10_THIS_WEEK_ITEMS]);
+    const liveNotifMovies = serverNotifications.map((n) => n.movie).filter(Boolean);
+    const combined = sortItemsByRecentUpload([
+      ...liveNotifMovies,
+      ...items,
+      ...TOP_10_THIS_WEEK_ITEMS,
+    ]);
     for (const item of combined) {
       const titleKey = item.title.toLowerCase().trim();
       if (seen.has(item.path) || seen.has(titleKey)) continue;
@@ -743,7 +748,7 @@ export default function App() {
       );
     }
     return baseList.filter((i) => i.typeBadge === 'MOVIE' && !i.episodePill);
-  }, [items, last24hFilter]);
+  }, [items, serverNotifications, last24hFilter]);
 
   // Light prefetch only for hero + first 4 visible cards (avoid saturating mobile bandwidth)
   useEffect(() => {

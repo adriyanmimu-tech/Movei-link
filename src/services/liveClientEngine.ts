@@ -20,11 +20,34 @@ import type {
   StreamSource,
 } from '../types/cinema';
 import { prewarmMkvStreamMeta } from './mkvIosClientRemuxer';
+import {
+  fetchEdgeCatalog,
+  fetchEdgeDetails,
+  fetchEdgeSuggest,
+  fetchEdgeUpdates24h,
+} from './unifiedEdgeApi';
 
 const MIRROR_ORIGINS = [
+  'https://jq4psw.movielinkbd.de',
   'https://cmyyhb.movielinkbd.at',
   'https://4yer8f.movielinkbd.at',
 ];
+
+function promoteLiveMirrorOrigin(origin?: string): void {
+  if (!origin || !origin.startsWith('http')) return;
+  try {
+    const clean = new URL(origin).origin;
+    if (!MIRROR_ORIGINS.includes(clean)) {
+      MIRROR_ORIGINS.unshift(clean);
+    } else if (MIRROR_ORIGINS[0] !== clean) {
+      const idx = MIRROR_ORIGINS.indexOf(clean);
+      MIRROR_ORIGINS.splice(idx, 1);
+      MIRROR_ORIGINS.unshift(clean);
+    }
+  } catch {
+    // ignore
+  }
+}
 
 const CORS_BRIDGES = [
   (targetUrl: string) =>
@@ -983,18 +1006,24 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
   const isGitHubPages =
     typeof window !== 'undefined' && window.location.hostname.endsWith('github.io');
 
-  // 0. Instant 0ms local memory check for /api/details before any network fetch!
+  // 0. Instant 0ms local memory check for /api/details when already resolved in live clientDetailCache
   if (pathname === '/api/details' && parsedUrl.searchParams.get('enrich') !== '1') {
     const rawPath = (parsedUrl.searchParams.get('path') || '').trim();
     const rawTitle = (parsedUrl.searchParams.get('title') || '').trim();
-    const instant = getInstantCachedDetail(rawPath, rawTitle);
-    if (instant && instant.episodes && instant.episodes.length > 0) {
-      return { ok: true, cached: true, detail: instant };
+    const mem = rawPath ? clientDetailCache.get(rawPath) : undefined;
+    if (mem && Date.now() - mem.ts < 60_000 && mem.detail?.episodes?.length) {
+      return { ok: true, cached: true, detail: mem.detail };
     }
-    if (isGitHubPages) {
-      const shardHit = await loadShardForMovie(rawPath, rawTitle);
-      if (shardHit && shardHit.episodes && shardHit.episodes.length > 0) {
-        return { ok: true, cached: true, detail: shardHit };
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const instant = getInstantCachedDetail(rawPath, rawTitle);
+      if (instant && instant.episodes && instant.episodes.length > 0) {
+        return { ok: true, cached: true, detail: instant };
+      }
+      if (isGitHubPages) {
+        const shardHit = await loadShardForMovie(rawPath, rawTitle);
+        if (shardHit && shardHit.episodes && shardHit.episodes.length > 0) {
+          return { ok: true, cached: true, detail: shardHit };
+        }
       }
     }
     const existingPromise = rawPath ? inFlightDetailPromises.get(rawPath) : undefined;
@@ -1006,13 +1035,25 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
     }
   }
 
-  // 0b. Instant 0ms catalog check from pre-loaded static-db.json (for instant category tab switching!)
+  // 0b. Instant 0ms catalog check from in-memory live cache (and staticDb only when offline)
   if (pathname === '/api/catalog' && parsedUrl.searchParams.get('refresh') !== '1') {
-    const rawPath = parsedUrl.searchParams.get('path') || '/';
+    const rawPath =
+      parsedUrl.searchParams.get('category') || parsedUrl.searchParams.get('path') || '/';
     const page = Math.max(1, parseInt(parsedUrl.searchParams.get('page') || '1', 10));
     const search = (parsedUrl.searchParams.get('q') || '').trim();
     const nodeId = parsedUrl.searchParams.get('node') || 'node-alpha';
-    if (!search && loadedStaticDb?.catalogs) {
+    const memCat = clientCatalogCache.get(`${rawPath}::p=${page}::q=${search}`);
+    if (memCat && Date.now() - memCat.ts < 30_000) {
+      return {
+        ok: true,
+        cached: true,
+        items: normalizeMovieCardList(memCat.items),
+        page,
+        maxPage: memCat.maxPage,
+        activeNodeId: nodeId,
+      };
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine && !search && loadedStaticDb?.catalogs) {
       const cleanBase = rawPath === '/' ? '' : rawPath.replace(/\/+$/, '');
       const pageKey = page > 1 ? `${cleanBase}/page/${page}` : rawPath;
       const snap = loadedStaticDb.catalogs[pageKey];
@@ -1023,7 +1064,6 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
             : rawPath === '/new-uploads' || rawPath === '/new-releases'
               ? sortItemsByRecentUpload(snap)
               : normalizeMovieCardList(snap);
-        scheduleBackgroundCatalogDetailWarmup(sorted, nodeId);
         return {
           ok: true,
           cached: true,
@@ -1082,9 +1122,7 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
     }
   }
 
-  // 2. Built-in Serverless Browser Mirror & Snapshot Engine (100% standalone on GitHub Pages)
-  const staticDb = await loadStaticDb();
-
+  // 2. Built-in Unified Edge API + Browser Mirror & Snapshot Engine
   if (pathname === '/api/categories') {
     return {
       categories: ALL_CATEGORIES,
@@ -1113,10 +1151,19 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
 
   if (pathname === '/api/suggest') {
     const q = (parsedUrl.searchParams.get('q') || '').trim();
-    if (q.length < 2) return { ok: true, items: [], suggestions: [] };
+    if (q.length < 1) return { ok: true, items: [], suggestions: [] };
 
+    try {
+      const edgeSugs = await fetchEdgeSuggest(q);
+      if (edgeSugs.length > 0) {
+        return { ok: true, items: edgeSugs, suggestions: edgeSugs };
+      }
+    } catch {
+      // fall through
+    }
+
+    const staticDb = await loadStaticDb();
     const lower = q.toLowerCase();
-    // Instant local match from staticDb + fallback first
     const pool: MovieCardItem[] = [];
     const seen = new Set<string>();
     const allLists = [
@@ -1149,12 +1196,56 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
   }
 
   if (pathname === '/api/catalog') {
-    const rawPath = parsedUrl.searchParams.get('path') || '/';
+    const rawPath =
+      parsedUrl.searchParams.get('category') || parsedUrl.searchParams.get('path') || '/';
     const page = Math.max(1, parseInt(parsedUrl.searchParams.get('page') || '1', 10));
     const search = (parsedUrl.searchParams.get('q') || '').trim();
     const nodeId = parsedUrl.searchParams.get('node') || 'node-alpha';
     const forceRefresh = parsedUrl.searchParams.get('refresh') === '1';
 
+    const cacheKey = `${rawPath}::p=${page}::q=${search}`;
+    const memCached = clientCatalogCache.get(cacheKey);
+    if (!forceRefresh && memCached && Date.now() - memCached.ts < 30_000) {
+      scheduleBackgroundCatalogDetailWarmup(memCached.items, nodeId);
+      return {
+        ok: true,
+        items: normalizeMovieCardList(memCached.items),
+        page,
+        maxPage: memCached.maxPage,
+        activeNodeId: nodeId,
+      };
+    }
+
+    // Primary Live Engine: CinePulse Unified Edge API (MovieBox + MovieLinkBD with CORS MP4s)
+    try {
+      const edgeRes = await fetchEdgeCatalog({ category: rawPath, page, query: search });
+      if (edgeRes?.activeMirror) {
+        promoteLiveMirrorOrigin(edgeRes.activeMirror);
+      }
+      if (edgeRes && edgeRes.items.length > 0) {
+        const sortedEdge =
+          rawPath === '/' || rawPath === '/hot-dhamaka'
+            ? sortItemsByHotAndHype(edgeRes.items)
+            : normalizeMovieCardList(edgeRes.items);
+        setBoundedEngineCache(
+          clientCatalogCache,
+          cacheKey,
+          { items: sortedEdge, maxPage: edgeRes.maxPage, ts: Date.now() },
+          40
+        );
+        return {
+          ok: true,
+          items: sortedEdge,
+          page,
+          maxPage: edgeRes.maxPage,
+          activeNodeId: nodeId,
+        };
+      }
+    } catch {
+      // fall through to mirror / staticDb
+    }
+
+    const staticDb = await loadStaticDb();
     const isNewUploadsView = rawPath === '/new-uploads';
     const isNewReleasesView = rawPath === '/new-releases';
     const isHotDhamakaView = rawPath === '/hot-dhamaka';
@@ -1173,21 +1264,6 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
       targetPath = `${cleanBase}/page/${page}`;
     }
 
-    const cacheKey = `${rawPath}::p=${page}::q=${search}`;
-    const memCached = clientCatalogCache.get(cacheKey);
-    if (!forceRefresh && memCached && Date.now() - memCached.ts < 30_000) {
-      scheduleBackgroundCatalogDetailWarmup(memCached.items, nodeId);
-      return {
-        ok: true,
-        items: normalizeMovieCardList(memCached.items),
-        page,
-        maxPage: memCached.maxPage,
-        activeNodeId: nodeId,
-      };
-    }
-
-    // Helper to merge freshly scraped live items at the top of the pre-built snapshot
-    // so 1-minute-old upstream uploads appear immediately on GitHub Pages without losing catalog depth!
     const mergeLiveWithSnapshot = (
       liveItems: MovieCardItem[],
       baseSnapshot?: MovieCardItem[]
@@ -1196,55 +1272,11 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
       return deduplicateMovieCards([...liveItems, ...baseSnapshot]);
     };
 
-    // Return pre-built snapshot immediately if available (including /page/2, /page/3, and all 42+ categories),
-    // and refresh in background so initial load is < 50ms!
     const snapshotList = !search
       ? (page === 1 ? staticDb?.catalogs?.[rawPath] : undefined) ||
         staticDb?.catalogs?.[targetPath] ||
         (page === 1 ? staticDb?.catalogs?.[upstreamBase] : undefined)
       : undefined;
-    if (snapshotList && snapshotList.length > 0 && !forceRefresh) {
-      const finalizedSnapshot = isHotDhamakaView
-        ? sortItemsByHotAndHype(snapshotList)
-        : isNewUploadsView || isNewReleasesView
-          ? sortItemsByRecentUpload(snapshotList)
-          : isTrendingHomeView
-            ? sortItemsByHotAndHype(snapshotList)
-            : normalizeMovieCardList(snapshotList);
-      scheduleBackgroundCatalogDetailWarmup(finalizedSnapshot, nodeId);
-      // Trigger non-blocking live mirror refresh with cache-busting
-      fetchMirrorHtmlClientSide(targetPath, nodeId, true)
-        .then(({ html }) => {
-          const parsed = parseClientCatalogHtml(html);
-          if (parsed.items.length > 0) {
-            const mergedRaw = mergeLiveWithSnapshot(parsed.items, snapshotList);
-            const listToStore = isHotDhamakaView || isTrendingHomeView
-              ? sortItemsByHotAndHype(mergedRaw)
-              : isNewUploadsView || isNewReleasesView
-                ? sortItemsByRecentUpload(mergedRaw)
-                : normalizeMovieCardList(mergedRaw);
-            setBoundedEngineCache(
-              clientCatalogCache,
-              cacheKey,
-              {
-                items: listToStore,
-                maxPage: parsed.maxPage,
-                ts: Date.now(),
-              },
-              40
-            );
-          }
-        })
-        .catch(() => {});
-
-      return {
-        ok: true,
-        items: finalizedSnapshot,
-        page,
-        maxPage: 520,
-        activeNodeId: nodeId,
-      };
-    }
 
     try {
       const { html } = await fetchMirrorHtmlClientSide(targetPath, nodeId, true);
@@ -1265,7 +1297,7 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
         return { ok: true, items, page, maxPage, activeNodeId: nodeId };
       }
     } catch {
-      // fallback
+      // fallback below
     }
 
     if (search) {
@@ -1297,7 +1329,29 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
     const rawPath = (parsedUrl.searchParams.get('path') || '').trim();
     const rawTitle = (parsedUrl.searchParams.get('title') || '').trim();
     const nodeId = parsedUrl.searchParams.get('node') || 'node-alpha';
+    const isLiveEnrich = parsedUrl.searchParams.get('enrich') === '1';
 
+    const cachedDetail = clientDetailCache.get(rawPath);
+    if (!isLiveEnrich && cachedDetail && Date.now() - cachedDetail.ts < 60_000) {
+      return { ok: true, detail: cachedDetail.detail };
+    }
+
+    // 1. Primary Live Engine: CinePulse Unified Edge API (returns CORS-206 MP4 proxyUrl streams!)
+    try {
+      const edgeDetail = await fetchEdgeDetails({ path: rawPath, title: rawTitle });
+      if (edgeDetail && (edgeDetail.episodes.length > 0 || edgeDetail.downloadButtons.length > 0)) {
+        setBoundedEngineCache(clientDetailCache, rawPath || edgeDetail.url, { detail: edgeDetail, ts: Date.now() }, 60);
+        return { ok: true, detail: edgeDetail };
+      }
+    } catch {
+      // fall through
+    }
+
+    if (rawPath.startsWith('/mb/')) {
+      return { ok: false, error: 'Unable to load stream metadata' };
+    }
+
+    const staticDb = await loadStaticDb();
     const attachRelatedSeasons = (detailObj: MovieDetailData): MovieDetailData => {
       if (detailObj.relatedSeasons && detailObj.relatedSeasons.length > 0) return detailObj;
       const baseSeriesName = extractBaseSeriesTitle(rawTitle || detailObj.title);
@@ -1328,32 +1382,7 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
       return detailObj;
     };
 
-    const isLiveEnrich = parsedUrl.searchParams.get('enrich') === '1';
-
-    // 1. Check in-memory decrypted cache first (unless live enrich is requested)
-    const cachedDetail = clientDetailCache.get(rawPath);
-    if (!isLiveEnrich && cachedDetail && Date.now() - cachedDetail.ts < 60_000) {
-      return { ok: true, detail: attachRelatedSeasons(cachedDetail.detail) };
-    }
-
-    // 2. Check pre-decrypted staticDb snapshot by path OR by matching title (unless live enrich is requested)!
-    if (!isLiveEnrich && staticDb?.details) {
-      if (rawPath && staticDb.details[rawPath]?.episodes?.length) {
-        return { ok: true, detail: attachRelatedSeasons(staticDb.details[rawPath]) };
-      }
-      if (rawTitle) {
-        const cleanWant = extractBaseSeriesTitle(rawTitle).toLowerCase();
-        const foundByTitle = Object.values(staticDb.details).find((d) => {
-          const dClean = extractBaseSeriesTitle(d.title).toLowerCase();
-          return d.title === rawTitle || (cleanWant.length >= 4 && dClean === cleanWant);
-        });
-        if (foundByTitle && foundByTitle.episodes.length > 0) {
-          return { ok: true, detail: attachRelatedSeasons(foundByTitle) };
-        }
-      }
-    }
-
-    // 3. Live fetch & cipher decrypt in browser (with cache-busting when isLiveEnrich is true)
+    // 2. Live MovieLinkBD mirror scrape (using auto-discovered mirror like jq4psw.movielinkbd.de)
     try {
       let resolvedPath = rawPath || '/';
       let { html, finalOrigin } = await fetchMirrorHtmlClientSide(
@@ -1383,42 +1412,20 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
 
       const detail = parseClientDetailHtml(html, resolvedPath, finalOrigin);
 
-      // Multi-season & related episodes discovery from staticDb or live search
-      const baseSeriesName = extractBaseSeriesTitle(rawTitle || detail.title);
-      if (baseSeriesName && baseSeriesName.length >= 3) {
-        const baseLower = baseSeriesName.toLowerCase();
-        const allKnownItems = Object.values(staticDb?.catalogs || {}).flat();
-        const matchingSeasons = allKnownItems.filter((item) => {
-          const itemBase = extractBaseSeriesTitle(item.title).toLowerCase();
-          return (
-            item.path !== rawPath &&
-            (itemBase === baseLower ||
-              item.title.toLowerCase().startsWith(baseLower) ||
-              baseLower.startsWith(itemBase))
-          );
-        });
-        if (matchingSeasons.length > 0) {
-          const uniqueSeasons: MovieCardItem[] = [];
-          const seenS = new Set<string>();
-          for (const s of matchingSeasons) {
-            if (!seenS.has(s.path)) {
-              seenS.add(s.path);
-              uniqueSeasons.push(s);
-            }
-          }
-          detail.relatedSeasons = uniqueSeasons.slice(0, 12);
-        }
-      }
-
       if (detail.episodes.length > 0 || detail.downloadButtons.length > 0) {
-        setBoundedEngineCache(clientDetailCache, rawPath, { detail, ts: Date.now() }, 60);
-        return { ok: true, detail };
+        const withSeasons = attachRelatedSeasons(detail);
+        setBoundedEngineCache(clientDetailCache, rawPath, { detail: withSeasons, ts: Date.now() }, 60);
+        return { ok: true, detail: withSeasons };
       }
     } catch {
       // fallback below
     }
 
-    // 4. Fallback: check staticDb by fuzzy title words (never return an unrelated movie!)
+    // 3. Offline/Fallback: check staticDb & shard
+    const shardHit = await loadShardForMovie(rawPath, rawTitle);
+    if (shardHit && shardHit.episodes?.length) {
+      return { ok: true, detail: attachRelatedSeasons(shardHit) };
+    }
     const instantFallback = getInstantCachedDetail(rawPath, rawTitle);
     if (instantFallback && instantFallback.episodes?.length) {
       return { ok: true, detail: attachRelatedSeasons(instantFallback) };
@@ -1486,9 +1493,21 @@ export async function universalApiFetch(endpoint: string, init?: RequestInit): P
 
   if (pathname === '/api/notifications' || pathname === '/api/notifications/broadcast') {
     const now = Date.now();
-    const staticDb = await loadStaticDb();
     const pool: MovieCardItem[] = [];
     const seenPaths = new Set<string>();
+
+    try {
+      const edgeUpdates = await fetchEdgeUpdates24h();
+      for (const rawItem of edgeUpdates) {
+        if (rawItem.isAdult || seenPaths.has(rawItem.path)) continue;
+        seenPaths.add(rawItem.path);
+        pool.push(normalizeMovieCardItem(rawItem, 0, now));
+      }
+    } catch {
+      // ignore
+    }
+
+    const staticDb = pool.length < 10 ? await loadStaticDb() : null;
 
     for (const entry of clientCatalogCache.values()) {
       for (const rawItem of entry.items.slice(0, 20)) {
