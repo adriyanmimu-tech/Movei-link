@@ -1,21 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
     <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#07080c" />
-      <stop offset="55%" stop-color="#111420" />
-      <stop offset="100%" stop-color="#220a14" />
+      <stop offset="0%" stop-color="#050507" />
+      <stop offset="55%" stop-color="#0d0e14" />
+      <stop offset="100%" stop-color="#191510" />
     </linearGradient>
-    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#fb7185" />
-      <stop offset="50%" stop-color="#e11d48" />
-      <stop offset="100%" stop-color="#be123c" />
+    <linearGradient id="gold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F8E2B4" />
+      <stop offset="50%" stop-color="#E5C17A" />
+      <stop offset="100%" stop-color="#B88B3E" />
     </linearGradient>
   </defs>
   <rect width="512" height="512" rx="112" fill="url(#bg)" />
-  <rect x="36" y="36" width="440" height="440" rx="88" fill="none" stroke="#e11d48" stroke-opacity="0.3" stroke-width="6" />
-  <circle cx="256" cy="256" r="144" fill="url(#accent)" opacity="0.16" />
-  <path d="M204 166C204 153.85 217.28 146.36 227.68 152.66L365.68 236.66C375.69 242.75 375.69 257.25 365.68 263.34L227.68 347.34C217.28 353.64 204 346.15 204 334V166Z" fill="url(#accent)" />
-  <circle cx="156" cy="180" r="13" fill="#fb7185" />
-  <circle cx="156" cy="256" r="13" fill="#e11d48" />
-  <circle cx="156" cy="332" r="13" fill="#f59e0b" />
+  <rect x="34" y="34" width="444" height="444" rx="88" fill="none" stroke="url(#gold)" stroke-opacity="0.38" stroke-width="5" />
+  <circle cx="256" cy="256" r="144" fill="url(#gold)" opacity="0.14" />
+  <path d="M204 166C204 153.85 217.28 146.36 227.68 152.66L365.68 236.66C375.69 242.75 375.69 257.25 365.68 263.34L227.68 347.34C217.28 353.64 204 346.15 204 334V166Z" fill="url(#gold)" />
+  <circle cx="154" cy="182" r="11" fill="#F8E2B4" />
+  <circle cx="154" cy="256" r="11" fill="#E5C17A" />
+  <circle cx="154" cy="330" r="11" fill="#B88B3E" />
 </svg>

@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   Calendar,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Film,
   Layers,
   Play,
@@ -813,62 +815,63 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen w-full text-slate-100 flex flex-col pb-24">
+    <div className="min-h-screen w-full text-[#F5F2EB] flex flex-col pb-28">
       {/* Offline Banner */}
       {!isOnline && (
-        <div className="bg-[#e11d48] text-white px-4 py-2 text-xs font-semibold flex items-center justify-center gap-2 z-50">
+        <div className="gold-gradient-bg text-[#050507] px-4 py-2 text-xs font-extrabold flex items-center justify-center gap-2 z-50">
           <WifiOff className="w-4 h-4 shrink-0" />
           <span>Offline Mode — ক্যাশ করা মুভি তালিকা এবং আপনার ওয়াচলিস্ট দেখানো হচ্ছে</span>
         </div>
       )}
 
-      <div className="relative w-full max-w-7xl mx-auto">
-        <Navbar
-          searchQuery={searchQuery}
-          submittedSearch={submittedSearch}
-          suggestions={suggestions}
-          loadingSuggestions={loadingSuggestions}
-          showSearchDropdown={showSearchDropdown}
-          recentSearches={recentSearches}
-          searchContainerRef={searchContainerRef}
-          last24hCount={last24hItems.length}
-          isIOS={isIOS}
-          topNavTabs={topNavTabs}
-          activeTab={activeTab}
-          currentCategory={currentCategory}
-          onGoHome={() => handleSelectCategory(ALL_CATEGORIES[0])}
-          onSearchQueryChange={(val) => {
-            setSearchQuery(val);
-            setShowSearchDropdown(true);
-          }}
-          onSearchFocus={() => setShowSearchDropdown(true)}
-          onSearchSubmit={handleSearchSubmit}
-          onClearSearch={() => {
-            setSearchQuery('');
-            setSubmittedSearch('');
-            setSuggestions([]);
-          }}
-          onSelectSuggestion={(sug) => {
-            saveRecentSearch(sug.title);
-            setShowSearchDropdown(false);
-            setSelectedMovie(sug);
-          }}
-          onSelectRecentSearch={(term) => {
-            setSearchQuery(term);
-            setSubmittedSearch(term);
-            setCurrentPage(1);
-            setShowSearchDropdown(false);
-            setActiveTab('browse');
-          }}
-          onClearRecentSearches={() => setRecentSearches([])}
-          onOpenLast24h={() => setShowLast24hModal(true)}
-          onOpenInstallModal={() => setShowInstallModal(true)}
-          onSelectCategory={handleSelectCategory}
-        />
+      {/* Full-Width Liquid Glass Header */}
+      <Navbar
+        searchQuery={searchQuery}
+        submittedSearch={submittedSearch}
+        suggestions={suggestions}
+        loadingSuggestions={loadingSuggestions}
+        showSearchDropdown={showSearchDropdown}
+        recentSearches={recentSearches}
+        searchContainerRef={searchContainerRef}
+        last24hCount={last24hItems.length}
+        isIOS={isIOS}
+        topNavTabs={topNavTabs}
+        activeTab={activeTab}
+        currentCategory={currentCategory}
+        onGoHome={() => handleSelectCategory(ALL_CATEGORIES[0])}
+        onSearchQueryChange={(val) => {
+          setSearchQuery(val);
+          setShowSearchDropdown(true);
+        }}
+        onSearchFocus={() => setShowSearchDropdown(true)}
+        onSearchSubmit={handleSearchSubmit}
+        onClearSearch={() => {
+          setSearchQuery('');
+          setSubmittedSearch('');
+          setSuggestions([]);
+        }}
+        onSelectSuggestion={(sug) => {
+          saveRecentSearch(sug.title);
+          setShowSearchDropdown(false);
+          setSelectedMovie(sug);
+        }}
+        onSelectRecentSearch={(term) => {
+          setSearchQuery(term);
+          setSubmittedSearch(term);
+          setCurrentPage(1);
+          setShowSearchDropdown(false);
+          setActiveTab('browse');
+        }}
+        onClearRecentSearches={() => setRecentSearches([])}
+        onOpenLast24h={() => setShowLast24hModal(true)}
+        onOpenInstallModal={() => setShowInstallModal(true)}
+        onSelectCategory={handleSelectCategory}
+      />
 
+      <div className="relative w-full max-w-[1440px] mx-auto flex-1">
         {/* TAB 1: HOME & BROWSE */}
         {activeTab === 'browse' && (
-          <main className="space-y-6 px-3.5 sm:px-8 pt-4">
+          <main className="space-y-8 sm:space-y-10 px-3.5 sm:px-6 lg:px-10 pt-4 sm:pt-5">
             {!submittedSearch && currentPage === 1 && (
               <HeroSpotlight
                 slides={heroSlides}
@@ -882,39 +885,59 @@ export default function App() {
 
             {/* Continue Watching Rail */}
             {continueWatching.length > 0 && !submittedSearch && currentPage === 1 && (
-              <section className="space-y-2.5">
+              <motion.section
+                initial={{ opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
+                className="space-y-3.5"
+              >
                 <div className="flex items-center justify-between">
-                  <h2 className="text-base sm:text-lg font-extrabold text-white">
-                    Continue Watching
-                  </h2>
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-xl bg-[#E5C17A]/14 border border-[#E5C17A]/30 flex items-center justify-center text-[#E5C17A]">
+                      <Clock className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h2 className="text-base sm:text-lg font-black text-[#F5F2EB] tracking-tight">
+                        Continue Watching
+                      </h2>
+                      <p className="text-[11px] text-[#9E9AA6] hidden sm:block">
+                        যেখান থেকে শেষ করেছিলেন, সেখান থেকেই চালু করুন
+                      </p>
+                    </div>
+                  </div>
                   <button
                     type="button"
                     onClick={() => setActiveTab('watchlist')}
-                    className="text-xs text-rose-400 hover:text-rose-300 font-bold flex items-center gap-0.5"
+                    className="px-3 py-1 rounded-full liquid-pill hover:border-[#E5C17A]/40 text-xs text-[#F8E2B4] font-bold flex items-center gap-0.5 transition-colors cursor-pointer"
                   >
-                    <span>All</span>
-                    <ChevronRight className="w-4 h-4" />
+                    <span>View All</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
 
-                <div className="flex items-center gap-3 overflow-x-auto no-scrollbar pb-1">
+                <div className="flex items-center gap-3.5 overflow-x-auto no-scrollbar pb-1.5">
                   {continueWatching.slice(0, 8).map((entry) => {
                     const pct =
                       entry.durationSeconds && entry.progressSeconds
                         ? Math.min(
                             98,
-                            Math.max(8, Math.round((entry.progressSeconds / entry.durationSeconds) * 100))
+                            Math.max(
+                              8,
+                              Math.round((entry.progressSeconds / entry.durationSeconds) * 100)
+                            )
                           )
                         : 30;
                     const posterUrl = optimizePosterUrl(entry.movie.poster);
                     return (
-                      <button
+                      <motion.button
                         key={entry.movie.path}
+                        whileHover={{ y: -3 }}
+                        whileTap={{ scale: 0.97 }}
                         type="button"
                         onClick={() => setSelectedMovie(entry.movie)}
-                        className="w-40 sm:w-44 shrink-0 rounded-2xl overflow-hidden glass-card hover:border-[#e11d48]/50 cursor-pointer group text-left"
+                        className="w-48 sm:w-56 shrink-0 rounded-[20px] overflow-hidden liquid-card hover-sheen hover:border-[#E5C17A]/50 cursor-pointer group text-left transition-colors"
                       >
-                        <div className="relative aspect-[16/10] w-full bg-[#07080c] overflow-hidden">
+                        <div className="relative aspect-[16/10] w-full bg-[#050507] overflow-hidden">
                           {posterUrl ? (
                             <img
                               src={posterUrl}
@@ -922,39 +945,102 @@ export default function App() {
                               referrerPolicy="no-referrer"
                               loading="lazy"
                               decoding="async"
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                             />
                           ) : (
-                            <div className="w-full h-full flex items-center justify-center bg-[#141722]">
-                              <Film className="w-6 h-6 text-rose-400" />
+                            <div className="w-full h-full flex items-center justify-center bg-[#101219]">
+                              <Film className="w-6 h-6 text-[#E5C17A]/70" />
                             </div>
                           )}
-                          <div className="absolute inset-0 bg-black/35 flex items-center justify-center">
-                            <div className="w-8 h-8 rounded-full bg-[#e11d48] text-white flex items-center justify-center shadow-[0_0_12px_rgba(225,29,72,0.55)]">
+                          <div className="absolute inset-0 bg-[#050507]/35 group-hover:bg-[#050507]/20 transition-colors flex items-center justify-center">
+                            <div className="w-10 h-10 rounded-full gold-gradient-bg text-[#050507] flex items-center justify-center shadow-[0_0_22px_rgba(229,193,122,0.55)] group-hover:scale-105 transition-transform">
                               <Play className="w-4 h-4 fill-current ml-0.5" />
                             </div>
                           </div>
-                          <div className="absolute bottom-0 inset-x-0 h-1 bg-white/20">
-                            <div className="h-full bg-[#e11d48]" style={{ width: `${pct}%` }} />
+                          <div className="absolute bottom-0 inset-x-0 h-1 bg-white/15">
+                            <div
+                              className="h-full gold-gradient-bg"
+                              style={{ width: `${pct}%` }}
+                            />
                           </div>
                         </div>
-                        <div className="p-2.5">
-                          <div className="text-xs font-bold text-white truncate">
+                        <div className="p-3">
+                          <div className="text-xs sm:text-[13px] font-bold text-[#F5F2EB] group-hover:text-[#F8E2B4] transition-colors truncate">
                             {entry.movie.title}
                           </div>
-                          <div className="text-[10px] text-rose-400 truncate mt-0.5 font-semibold">
+                          <div className="text-[10px] text-[#E5C17A] truncate mt-0.5 font-semibold font-mono">
                             {entry.episodeLabel || 'Movie'} · {formatResumeTime(entry.progressSeconds)}
                           </div>
                         </div>
-                      </button>
+                      </motion.button>
                     );
                   })}
                 </div>
-              </section>
+              </motion.section>
+            )}
+
+            {/* Top 10 This Week — Apple TV+ / Netflix Sculpted Gold Numerals Rail */}
+            {!submittedSearch && currentPage === 1 && top10ThisWeekItems.length > 0 && (
+              <motion.section
+                initial={{ opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+                className="space-y-3.5"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-xl bg-[#E5C17A]/14 border border-[#E5C17A]/30 flex items-center justify-center text-[#E5C17A]">
+                      <Trophy className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h2 className="text-base sm:text-lg font-black text-[#F5F2EB] tracking-tight">
+                        TOP 10 THIS WEEK · সেরা ১০ হিট
+                      </h2>
+                      <p className="text-[11px] text-[#9E9AA6] hidden sm:block">
+                        এই সপ্তাহের সবচেয়ে জনপ্রিয় সিনেমা ও ওয়েব সিরিজ
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectCategory(findCat('/mostwatch/7d'))}
+                    className="px-3 py-1 rounded-full liquid-pill hover:border-[#E5C17A]/40 text-xs text-[#F8E2B4] font-bold flex items-center gap-0.5 transition-colors cursor-pointer"
+                  >
+                    <span>Most Watched</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="flex items-end gap-4 sm:gap-5 overflow-x-auto no-scrollbar pb-2 pt-1">
+                  {top10ThisWeekItems.map((item, idx) => (
+                    <div
+                      key={item.path + idx}
+                      className="relative flex items-end shrink-0 pl-7 sm:pl-9"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="rank-numeral pointer-events-none absolute -left-0.5 bottom-6 z-0 text-[84px] sm:text-[106px]"
+                      >
+                        {idx + 1}
+                      </span>
+                      <div className="relative z-10 w-[144px] sm:w-[168px]">
+                        <MovieCard
+                          item={item}
+                          rankBadge={idx + 1}
+                          isSaved={isMovieInWatchlist(item)}
+                          onSelect={setSelectedMovie}
+                          onToggleWatchlist={(m) => handleToggleWatchlist(m)}
+                          onPrefetch={handlePrefetchMovie}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </motion.section>
             )}
 
             {/* Main Catalog Section */}
-            <section className="space-y-4">
+            <section className="space-y-5">
               <FilterBar
                 submittedSearch={submittedSearch}
                 currentCategory={currentCategory}
@@ -971,15 +1057,19 @@ export default function App() {
               />
 
               {loadingCatalog && items.length === 0 ? (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
-                  {Array.from({ length: 10 }).map((_, idx) => (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 sm:gap-4">
+                  {Array.from({ length: 12 }).map((_, idx) => (
                     <MovieCardSkeleton key={idx} />
                   ))}
                 </div>
               ) : displayedItems.length === 0 ? (
-                <div className="rounded-3xl glass-panel p-10 text-center space-y-3">
-                  <Film className="w-10 h-10 text-slate-500 mx-auto" />
-                  <h3 className="text-base font-bold text-white">কোনো মুভি বা সিরিজ পাওয়া যায়নি</h3>
+                <div className="rounded-[28px] liquid-glass p-12 text-center space-y-3.5">
+                  <div className="w-14 h-14 rounded-2xl liquid-pill flex items-center justify-center mx-auto text-[#E5C17A]/70">
+                    <Film className="w-6 h-6" />
+                  </div>
+                  <h3 className="text-base font-extrabold text-[#F5F2EB]">
+                    কোনো মুভি বা সিরিজ পাওয়া যায়নি
+                  </h3>
                   <button
                     type="button"
                     onClick={() => {
@@ -990,13 +1080,13 @@ export default function App() {
                       setSearchQuery('');
                       setCurrentPage(1);
                     }}
-                    className="px-5 py-2.5 rounded-full bg-[#e11d48] hover:bg-[#be123c] text-white text-xs font-extrabold transition-colors"
+                    className="px-6 py-2.5 rounded-full gold-btn text-xs font-extrabold cursor-pointer"
                   >
                     Reset Filters
                   </button>
                 </div>
               ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 sm:gap-4">
                   {displayedItems.map((item) => (
                     <MovieCard
                       key={item.path + item.title}
@@ -1010,67 +1100,34 @@ export default function App() {
                 </div>
               )}
 
-              {/* Top 10 This Week Rail */}
-              {!submittedSearch && currentPage === 1 && (
-                <div className="pt-4 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <Trophy className="w-5 h-5 text-rose-500" />
-                      <h2 className="text-base sm:text-lg font-extrabold text-white tracking-tight">
-                        TOP 10 THIS WEEK · সেরা ১০ হিট
-                      </h2>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleSelectCategory(findCat('/mostwatch/7d'))}
-                      className="text-xs text-rose-400 font-bold flex items-center gap-0.5"
-                    >
-                      <span>Most Watched</span>
-                      <ChevronRight className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  <div className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-1">
-                    {top10ThisWeekItems.map((item, idx) => (
-                      <div key={item.path + idx} className="w-[148px] sm:w-[170px] shrink-0">
-                        <MovieCard
-                          item={item}
-                          rankBadge={idx + 1}
-                          isSaved={isMovieInWatchlist(item)}
-                          onSelect={setSelectedMovie}
-                          onToggleWatchlist={(m) => handleToggleWatchlist(m)}
-                          onPrefetch={handlePrefetchMovie}
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
               {/* Curated Collections Rail */}
               {!submittedSearch && currentPage === 1 && (
-                <div className="pt-2 space-y-3">
+                <div className="pt-4 space-y-3.5">
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <Layers className="w-5 h-5 text-rose-500" />
-                      <h2 className="text-base sm:text-lg font-extrabold text-white tracking-tight">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-8 h-8 rounded-xl bg-[#E5C17A]/14 border border-[#E5C17A]/30 flex items-center justify-center text-[#E5C17A]">
+                        <Layers className="w-4 h-4" />
+                      </div>
+                      <h2 className="text-base sm:text-lg font-black text-[#F5F2EB] tracking-tight">
                         COLLECTIONS · জনপ্রিয় কালেকশন
                       </h2>
                     </div>
                     <button
                       type="button"
                       onClick={() => setActiveTab('categories')}
-                      className="text-xs text-rose-400 font-bold flex items-center gap-0.5"
+                      className="px-3 py-1 rounded-full liquid-pill hover:border-[#E5C17A]/40 text-xs text-[#F8E2B4] font-bold flex items-center gap-0.5 transition-colors cursor-pointer"
                     >
                       <span>Explore All</span>
-                      <ChevronRight className="w-4 h-4" />
+                      <ChevronRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
 
-                  <div className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-1">
+                  <div className="flex items-stretch gap-3.5 overflow-x-auto no-scrollbar pb-1.5">
                     {CURATED_COLLECTION_CARDS.map((coll) => (
-                      <button
+                      <motion.button
                         key={coll.path}
+                        whileHover={{ y: -3 }}
+                        whileTap={{ scale: 0.97 }}
                         type="button"
                         onClick={() =>
                           handleSelectCategory({
@@ -1080,34 +1137,34 @@ export default function App() {
                             group: 'collection',
                           })
                         }
-                        className="w-[210px] sm:w-[235px] shrink-0 rounded-2xl glass-card hover:border-[#e11d48]/60 p-2.5 text-left flex flex-col justify-between transition-all group cursor-pointer"
+                        className="w-[220px] sm:w-[250px] shrink-0 rounded-[22px] liquid-card hover-sheen hover:border-[#E5C17A]/50 p-3 text-left flex flex-col justify-between transition-colors group cursor-pointer"
                       >
-                        <div className="grid grid-cols-2 gap-1.5 aspect-[16/10] w-full rounded-xl overflow-hidden bg-[#07080c] mb-2">
+                        <div className="grid grid-cols-2 gap-1.5 aspect-[16/10] w-full rounded-2xl overflow-hidden bg-[#050507] mb-2.5 border border-white/[0.06]">
                           {coll.posters.map((posterUrl, pIdx) => (
-                            <div key={pIdx} className="w-full h-full overflow-hidden bg-[#11141d]">
+                            <div key={pIdx} className="w-full h-full overflow-hidden bg-[#101219]">
                               <img
                                 src={optimizePosterUrl(posterUrl)}
                                 alt=""
                                 referrerPolicy="no-referrer"
                                 loading="lazy"
                                 decoding="async"
-                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                               />
                             </div>
                           ))}
                         </div>
                         <div>
-                          <h3 className="text-xs sm:text-sm font-extrabold text-white line-clamp-1 group-hover:text-rose-400">
+                          <h3 className="text-xs sm:text-sm font-extrabold text-[#F5F2EB] line-clamp-1 group-hover:text-[#F8E2B4] transition-colors">
                             {coll.title}
                           </h3>
-                          <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400 gap-2">
+                          <div className="mt-1 flex items-center justify-between text-[11px] text-[#9E9AA6] gap-2">
                             <span className="truncate">{coll.bnTitle}</span>
-                            <span className="font-mono text-rose-400 font-bold shrink-0">
+                            <span className="font-mono text-[#E5C17A] font-bold shrink-0">
                               {coll.countLabel}
                             </span>
                           </div>
                         </div>
-                      </button>
+                      </motion.button>
                     ))}
                   </div>
                 </div>
@@ -1115,20 +1172,24 @@ export default function App() {
 
               {/* Upcoming Releases */}
               {!submittedSearch && currentPage === 1 && (
-                <div className="pt-2 space-y-3">
+                <div className="pt-3 space-y-3.5">
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <Calendar className="w-5 h-5 text-rose-500" />
-                      <h2 className="text-base sm:text-lg font-extrabold text-white tracking-tight">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-8 h-8 rounded-xl bg-[#E5C17A]/14 border border-[#E5C17A]/30 flex items-center justify-center text-[#E5C17A]">
+                        <Calendar className="w-4 h-4" />
+                      </div>
+                      <h2 className="text-base sm:text-lg font-black text-[#F5F2EB] tracking-tight">
                         UPCOMING RELEASES · আপকামিং রিলিজ
                       </h2>
                     </div>
                   </div>
 
-                  <div className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-1">
+                  <div className="flex items-stretch gap-3.5 overflow-x-auto no-scrollbar pb-1.5">
                     {UPCOMING_RELEASES.map((up) => (
-                      <button
+                      <motion.button
                         key={up.id}
+                        whileHover={{ y: -3 }}
+                        whileTap={{ scale: 0.97 }}
                         type="button"
                         onClick={() => {
                           setSearchQuery(up.searchQuery);
@@ -1136,49 +1197,49 @@ export default function App() {
                           setCurrentPage(1);
                           window.scrollTo({ top: 0, behavior: 'smooth' });
                         }}
-                        className="w-[138px] sm:w-[158px] shrink-0 rounded-2xl overflow-hidden glass-card hover:border-[#e11d48]/60 cursor-pointer group flex flex-col text-left"
+                        className="w-[142px] sm:w-[164px] shrink-0 rounded-[20px] overflow-hidden liquid-card hover-sheen hover:border-[#E5C17A]/50 cursor-pointer group flex flex-col text-left transition-colors"
                       >
-                        <div className="relative aspect-[2/3] w-full bg-[#07080c] overflow-hidden">
+                        <div className="relative aspect-[2/3] w-full bg-[#050507] overflow-hidden">
                           <img
                             src={optimizePosterUrl(up.poster)}
                             alt={up.title}
                             referrerPolicy="no-referrer"
                             loading="lazy"
                             decoding="async"
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                           />
                           <div
                             title={up.fullDate}
-                            className="absolute top-2 left-2 rounded-lg overflow-hidden shadow-lg border border-white/20 text-center min-w-[38px]"
+                            className="absolute top-2.5 left-2.5 rounded-xl overflow-hidden shadow-xl border border-[#E5C17A]/35 text-center min-w-[40px]"
                           >
-                            <div className="bg-[#e11d48] text-white text-[8px] font-black uppercase py-0.5 px-1.5">
+                            <div className="gold-gradient-bg text-[#050507] text-[8px] font-black uppercase py-0.5 px-1.5">
                               {up.month}
                             </div>
-                            <div className="bg-black/85 text-white text-xs font-extrabold font-mono py-0.5 px-1.5">
+                            <div className="bg-[#050507]/90 backdrop-blur-md text-[#F5F2EB] text-xs font-extrabold font-mono py-0.5 px-1.5">
                               {up.day}
                             </div>
                           </div>
                         </div>
-                        <div className="p-2.5 w-full">
-                          <h3 className="text-xs font-bold text-slate-100 truncate group-hover:text-rose-400">
+                        <div className="p-3 w-full">
+                          <h3 className="text-xs font-bold text-[#F5F2EB] truncate group-hover:text-[#F8E2B4] transition-colors">
                             {up.title}
                           </h3>
-                          <p className="text-[10px] text-slate-400 mt-0.5">{up.fullDate}</p>
+                          <p className="text-[10px] text-[#9E9AA6] mt-0.5">{up.fullDate}</p>
                         </div>
-                      </button>
+                      </motion.button>
                     ))}
                   </div>
                 </div>
               )}
 
-              {/* Pagination */}
-              <div className="rounded-2xl glass-panel p-4 flex flex-col sm:flex-row items-center justify-between gap-4">
+              {/* Liquid Glass Pagination */}
+              <div className="rounded-[24px] liquid-glass p-4 sm:p-5 flex flex-col sm:flex-row items-center justify-between gap-4">
                 <div className="flex flex-wrap items-center justify-center gap-1.5">
                   <button
                     type="button"
                     disabled={currentPage <= 1}
                     onClick={() => handlePageChange(currentPage - 1)}
-                    className="min-h-[42px] px-3.5 py-1.5 rounded-xl bg-[#161923] hover:bg-[#1e2230] disabled:opacity-40 text-xs font-bold text-white flex items-center gap-1"
+                    className="min-h-[42px] px-4 py-1.5 rounded-full liquid-pill hover:border-[#E5C17A]/45 disabled:opacity-35 text-xs font-bold text-[#F5F2EB] flex items-center gap-1 transition-colors cursor-pointer"
                   >
                     <ChevronLeft className="w-4 h-4" />
                     <span>Prev</span>
@@ -1188,15 +1249,16 @@ export default function App() {
                     const start = Math.max(1, Math.min(currentPage - 2, maxPage - 4));
                     const pageNum = start + idx;
                     if (pageNum < 1 || pageNum > maxPage) return null;
+                    const active = currentPage === pageNum;
                     return (
                       <button
                         key={pageNum}
                         type="button"
                         onClick={() => handlePageChange(pageNum)}
-                        className={`min-h-[42px] min-w-[42px] px-3 py-1.5 rounded-xl text-xs font-bold font-mono tabular-nums transition-colors ${
-                          currentPage === pageNum
-                            ? 'bg-[#e11d48] text-white shadow-[0_0_12px_rgba(225,29,72,0.45)]'
-                            : 'bg-[#161923] text-slate-300 hover:bg-[#1e2230]'
+                        className={`min-h-[42px] min-w-[42px] px-3 py-1.5 rounded-full text-xs font-extrabold font-mono tabular-nums transition-all cursor-pointer ${
+                          active
+                            ? 'gold-btn'
+                            : 'bg-white/[0.045] border border-white/[0.07] text-[#C8C3B8] hover:border-[#E5C17A]/40 hover:text-[#F5F2EB]'
                         }`}
                       >
                         {pageNum}
@@ -1208,7 +1270,7 @@ export default function App() {
                     type="button"
                     disabled={currentPage >= maxPage}
                     onClick={() => handlePageChange(currentPage + 1)}
-                    className="min-h-[42px] px-3.5 py-1.5 rounded-xl bg-[#161923] hover:bg-[#1e2230] disabled:opacity-40 text-xs font-bold text-white flex items-center gap-1"
+                    className="min-h-[42px] px-4 py-1.5 rounded-full liquid-pill hover:border-[#E5C17A]/45 disabled:opacity-35 text-xs font-bold text-[#F5F2EB] flex items-center gap-1 transition-colors cursor-pointer"
                   >
                     <span>Next</span>
                     <ChevronRight className="w-4 h-4" />
@@ -1223,11 +1285,11 @@ export default function App() {
                     value={jumpPageInput}
                     onChange={(e) => setJumpPageInput(e.target.value)}
                     placeholder={`Page (1-${maxPage})`}
-                    className="w-28 min-h-[42px] px-3 py-1.5 rounded-xl bg-[#161923] border border-white/10 text-xs text-white placeholder-slate-400 font-mono tabular-nums focus:outline-none focus:border-[#e11d48]"
+                    className="w-32 min-h-[42px] px-4 py-1.5 rounded-full bg-white/[0.045] border border-white/10 text-xs text-[#F5F2EB] placeholder-[#8E8A98] font-mono tabular-nums focus:outline-none focus:border-[#E5C17A]"
                   />
                   <button
                     type="submit"
-                    className="min-h-[42px] px-4 py-1.5 rounded-xl bg-[#e11d48] hover:bg-[#be123c] text-white text-xs font-extrabold whitespace-nowrap"
+                    className="min-h-[42px] px-5 py-1.5 rounded-full gold-btn text-xs font-extrabold whitespace-nowrap cursor-pointer"
                   >
                     Go
                   </button>

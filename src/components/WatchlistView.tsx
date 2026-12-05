@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import { Bookmark, CheckCircle2, Download, Film, FolderHeart, Trash2, Upload } from 'lucide-react';
 import type { MovieCardItem, WatchlistFolder, WatchProgressItem } from '../types/cinema';
 import { normalizeMovieCardItem } from '../utils/timeAgo';
@@ -70,7 +71,9 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
       const text = await file.text();
       const parsed = JSON.parse(text);
       const validWatchlist = Array.isArray(parsed?.watchlist)
-        ? parsed.watchlist.filter((item: any) => item && typeof item.title === 'string' && typeof item.path === 'string')
+        ? parsed.watchlist.filter(
+            (item: any) => item && typeof item.title === 'string' && typeof item.path === 'string'
+          )
         : null;
       const validHistory = Array.isArray(parsed?.continueWatching)
         ? parsed.continueWatching.filter((entry: any) => entry?.movie?.title && entry?.movie?.path)
@@ -88,25 +91,35 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
   };
 
   return (
-    <main className="px-3.5 sm:px-8 pt-3 space-y-6">
-      <div className="rounded-3xl glass-panel p-5 sm:p-6 space-y-4">
+    <motion.main
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+      className="px-3.5 sm:px-6 lg:px-10 pt-4 space-y-6"
+    >
+      <div className="rounded-[28px] liquid-glass p-5 sm:p-7 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-lg font-extrabold text-white">
-              My List &amp; Saved Collection ({watchlist.length})
-            </h1>
-            <p className="text-xs text-slate-400">
-              আপনার সেভ করা মুভি, অ্যানিমে ও ওয়াচ হিস্ট্রি
-            </p>
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 rounded-2xl gold-gradient-bg text-[#050507] flex items-center justify-center shadow-[0_8px_24px_rgba(229,193,122,0.35)] shrink-0">
+              <Bookmark className="w-5 h-5 fill-current" />
+            </div>
+            <div>
+              <h1 className="text-lg sm:text-xl font-black text-[#F5F2EB]">
+                My List &amp; Saved Collection ({watchlist.length})
+              </h1>
+              <p className="text-xs text-[#9E9AA6]">
+                আপনার সেভ করা মুভি, অ্যানিমে ও ওয়াচ হিস্ট্রি
+              </p>
+            </div>
           </div>
 
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={handleExportWatchlist}
-              className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-[#161923] hover:bg-[#1e2230] border border-white/10 text-xs font-semibold text-slate-200 flex items-center gap-1.5"
+              className="min-h-[38px] px-4 py-1.5 rounded-full liquid-pill hover:border-[#E5C17A]/45 text-xs font-semibold text-[#F5F2EB] flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              <Download className="w-3.5 h-3.5 text-rose-400" />
+              <Download className="w-3.5 h-3.5 text-[#E5C17A]" />
               <span>Backup</span>
             </button>
 
@@ -120,9 +133,9 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
             <button
               type="button"
               onClick={() => backupInputRef.current?.click()}
-              className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-[#161923] hover:bg-[#1e2230] border border-white/10 text-xs font-semibold text-slate-200 flex items-center gap-1.5"
+              className="min-h-[38px] px-4 py-1.5 rounded-full liquid-pill hover:border-[#E5C17A]/45 text-xs font-semibold text-[#F5F2EB] flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              <Upload className="w-3.5 h-3.5 text-rose-400" />
+              <Upload className="w-3.5 h-3.5 text-[#E5C17A]" />
               <span>Restore</span>
             </button>
           </div>
@@ -130,10 +143,10 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
 
         {statusMsg && (
           <div
-            className={`rounded-xl p-3 text-xs font-semibold flex items-center gap-2 ${
+            className={`rounded-2xl p-3.5 text-xs font-semibold flex items-center gap-2 ${
               statusMsg.type === 'ok'
-                ? 'bg-emerald-950/60 border border-emerald-500/40 text-emerald-200'
-                : 'bg-rose-950/60 border border-rose-500/40 text-rose-200'
+                ? 'bg-emerald-950/60 border border-emerald-500/35 text-emerald-200'
+                : 'bg-red-950/60 border border-red-500/35 text-red-200'
             }`}
           >
             <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -158,48 +171,65 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                 label: `Series & Anime (${watchlist.filter((m) => m.folder === 'anime_series').length})`,
               },
             ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => onChangeFolderTab(tab.id)}
-              className={`px-4 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
-                folderTab === tab.id
-                  ? 'bg-[#e11d48] text-white'
-                  : 'bg-[#161923] text-slate-300 hover:text-white'
-              }`}
-            >
-              <FolderHeart className="w-3.5 h-3.5" />
-              <span>{tab.label}</span>
-            </button>
-          ))}
+          ).map((tab) => {
+            const active = folderTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => onChangeFolderTab(tab.id)}
+                className={`relative px-4 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  active ? 'text-[#050507]' : 'text-[#B5B0BE] hover:text-[#F5F2EB]'
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="watchlistFolderTab"
+                    transition={{ type: 'spring', stiffness: 450, damping: 32 }}
+                    className="absolute inset-0 rounded-full gold-gradient-bg shadow-[0_6px_18px_rgba(229,193,122,0.38)]"
+                  />
+                )}
+                {!active && (
+                  <span className="absolute inset-0 rounded-full bg-white/[0.045] border border-white/[0.07]" />
+                )}
+                <FolderHeart className="w-3.5 h-3.5 relative z-10" />
+                <span className="relative z-10">{tab.label}</span>
+              </button>
+            );
+          })}
         </div>
 
         {filteredWatchlist.length === 0 ? (
-          <div className="py-10 text-center space-y-3">
-            <Bookmark className="w-8 h-8 text-slate-500 mx-auto" />
-            <p className="text-sm text-slate-300 font-medium">এই ফোল্ডারে এখনো কোনো মুভি সেভ করা হয়নি</p>
+          <div className="py-12 text-center space-y-3.5">
+            <div className="w-14 h-14 rounded-2xl liquid-pill flex items-center justify-center mx-auto text-[#E5C17A]/70">
+              <Bookmark className="w-6 h-6" />
+            </div>
+            <p className="text-sm text-[#B5B0BE] font-medium">
+              এই ফোল্ডারে এখনো কোনো মুভি সেভ করা হয়নি
+            </p>
             <button
               type="button"
               onClick={onDiscoverMovies}
-              className="px-5 py-2.5 rounded-full bg-[#e11d48] hover:bg-[#be123c] text-white text-xs font-extrabold transition-colors"
+              className="px-6 py-2.5 rounded-full gold-btn text-xs font-extrabold cursor-pointer"
             >
               মুভি খুঁজুন
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
             {filteredWatchlist.map((item) => {
               const normItem = normalizeMovieCardItem(item);
               const posterUrl = optimizePosterUrl(item.poster);
               return (
-                <button
+                <motion.button
                   key={item.path}
+                  whileHover={{ y: -4 }}
+                  whileTap={{ scale: 0.97 }}
                   type="button"
                   onClick={() => onSelectMovie(normItem)}
-                  className="group rounded-2xl overflow-hidden glass-card hover:border-[#e11d48]/60 cursor-pointer flex flex-col text-left"
+                  className="group rounded-[20px] overflow-hidden liquid-card hover-sheen hover:border-[#E5C17A]/50 cursor-pointer flex flex-col text-left transition-colors"
                 >
-                  <div className="relative aspect-[2/3] w-full bg-[#07080c] overflow-hidden">
+                  <div className="relative aspect-[2/3] w-full bg-[#050507] overflow-hidden">
                     {posterUrl ? (
                       <img
                         src={posterUrl}
@@ -207,22 +237,26 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                         referrerPolicy="no-referrer"
                         loading="lazy"
                         decoding="async"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                       />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center">
-                        <Film className="w-7 h-7 text-rose-400" />
+                        <Film className="w-7 h-7 text-[#E5C17A]/70" />
                       </div>
                     )}
-                    <span className="absolute top-2 right-2 px-2 py-0.5 rounded-lg bg-black/75 text-[10px] font-semibold text-white">
+                    <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-[#050507]/75 backdrop-blur-md border border-white/12 text-[10px] font-semibold text-[#F5F2EB]">
                       {formatShortLanguage(item.language)}
                     </span>
                   </div>
-                  <div className="p-2.5 w-full">
-                    <h3 className="text-xs font-bold text-white truncate">{item.title}</h3>
-                    <p className="text-[10px] text-amber-300 mt-0.5 truncate">{normItem.timeAgo}</p>
+                  <div className="p-3 w-full">
+                    <h3 className="text-xs font-bold text-[#F5F2EB] group-hover:text-[#F8E2B4] transition-colors truncate">
+                      {item.title}
+                    </h3>
+                    <p className="text-[10px] text-[#E5C17A]/85 mt-0.5 truncate">
+                      {normItem.timeAgo}
+                    </p>
                   </div>
-                </button>
+                </motion.button>
               );
             })}
           </div>
@@ -230,32 +264,41 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
       </div>
 
       {continueWatching.length > 0 && (
-        <div className="rounded-3xl glass-panel p-5 sm:p-6 space-y-4">
+        <div className="rounded-[28px] liquid-glass p-5 sm:p-7 space-y-4">
           <div className="flex items-center justify-between">
-            <h2 className="text-base font-extrabold text-white">
+            <h2 className="text-base sm:text-lg font-extrabold text-[#F5F2EB]">
               Recent Watch History ({continueWatching.length})
             </h2>
             <button
               type="button"
               onClick={onClearHistory}
-              className="text-xs text-rose-400 hover:text-rose-300 flex items-center gap-1 font-semibold"
+              className="px-3 py-1.5 rounded-full bg-white/[0.04] hover:bg-red-500/15 border border-white/[0.08] hover:border-red-400/35 text-xs text-[#E5C17A] hover:text-red-300 flex items-center gap-1.5 font-semibold transition-colors cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>Clear</span>
             </button>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
             {continueWatching.map((entry) => {
               const normMovie = normalizeMovieCardItem(entry.movie);
               const posterUrl = optimizePosterUrl(entry.movie.poster);
+              const pct =
+                entry.durationSeconds && entry.progressSeconds
+                  ? Math.min(
+                      98,
+                      Math.max(8, Math.round((entry.progressSeconds / entry.durationSeconds) * 100))
+                    )
+                  : 28;
               return (
-                <button
+                <motion.button
                   key={entry.movie.path}
+                  whileHover={{ y: -4 }}
+                  whileTap={{ scale: 0.97 }}
                   type="button"
                   onClick={() => onSelectMovie(normMovie)}
-                  className="rounded-2xl overflow-hidden glass-card hover:border-[#e11d48]/60 cursor-pointer text-left"
+                  className="group rounded-[20px] overflow-hidden liquid-card hover:border-[#E5C17A]/50 cursor-pointer text-left transition-colors"
                 >
-                  <div className="relative aspect-[2/3] w-full bg-[#07080c]">
+                  <div className="relative aspect-[2/3] w-full bg-[#050507] overflow-hidden">
                     {posterUrl ? (
                       <img
                         src={posterUrl}
@@ -263,29 +306,34 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                         referrerPolicy="no-referrer"
                         loading="lazy"
                         decoding="async"
-                        className="w-full h-full object-cover"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                       />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center">
-                        <Film className="w-7 h-7 text-rose-400" />
+                        <Film className="w-7 h-7 text-[#E5C17A]/70" />
                       </div>
                     )}
-                    <div className="absolute bottom-0 inset-x-0 bg-black/85 px-2.5 py-1 text-[10px] text-rose-400 font-semibold truncate">
-                      {entry.episodeLabel || 'Movie'} · {formatResumeTime(entry.progressSeconds)}
+                    <div className="absolute bottom-0 inset-x-0 bg-gradient-to-t from-[#050507] via-[#050507]/85 to-transparent pt-6 pb-2 px-2.5">
+                      <div className="text-[10px] text-[#F8E2B4] font-semibold truncate mb-1.5">
+                        {entry.episodeLabel || 'Movie'} · {formatResumeTime(entry.progressSeconds)}
+                      </div>
+                      <div className="h-1 w-full rounded-full bg-white/15 overflow-hidden">
+                        <div className="h-full gold-gradient-bg" style={{ width: `${pct}%` }} />
+                      </div>
                     </div>
                   </div>
-                  <div className="p-2.5 w-full">
-                    <div className="text-xs font-semibold text-white truncate">
+                  <div className="p-3 w-full">
+                    <div className="text-xs font-bold text-[#F5F2EB] truncate">
                       {entry.movie.title}
                     </div>
-                    <div className="text-[10px] text-amber-300 mt-0.5">{normMovie.timeAgo}</div>
+                    <div className="text-[10px] text-[#9E9AA6] mt-0.5">{normMovie.timeAgo}</div>
                   </div>
-                </button>
+                </motion.button>
               );
             })}
           </div>
         </div>
       )}
-    </main>
+    </motion.main>
   );
 };

@@ -1,5 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, BellOff, Download, Film, Loader2, Send, Server, ShieldCheck } from 'lucide-react';
+import { motion } from 'motion/react';
+import {
+  Bell,
+  BellOff,
+  Download,
+  Film,
+  Loader2,
+  Send,
+  Server,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react';
 import type { ServerNodeStatus } from '../types/cinema';
 import { universalApiFetch } from '../services/liveClientEngine';
 
@@ -58,151 +69,219 @@ export const ProfileHub: React.FC<ProfileHubProps> = ({
   }, []);
 
   return (
-    <main className="px-3.5 sm:px-8 pt-3 space-y-5 max-w-4xl mx-auto">
-      {/* Header Summary */}
-      <div className="rounded-3xl glass-panel p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#fb7185] to-[#e11d48] flex items-center justify-center text-white shadow-[0_8px_24px_rgba(225,29,72,0.4)] shrink-0">
+    <motion.main
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+      className="px-3.5 sm:px-6 lg:px-10 pt-4 space-y-5 max-w-4xl mx-auto"
+    >
+      {/* Executive Header Summary */}
+      <div className="relative rounded-[28px] liquid-glass p-5 sm:p-7 flex flex-wrap items-center justify-between gap-4 overflow-hidden">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-20 -right-12 w-56 h-56 rounded-full bg-[#E5C17A]/12 blur-3xl"
+        />
+        <div className="relative flex items-center gap-4">
+          <div className="w-13 h-13 rounded-2xl gold-gradient-bg flex items-center justify-center text-[#050507] shadow-[0_10px_28px_rgba(229,193,122,0.4)] shrink-0">
             <Film className="w-6 h-6" />
           </div>
           <div>
-            <h1 className="text-lg font-extrabold text-white">CinePulse Control Hub</h1>
-            <p className="text-xs text-slate-400">
+            <div className="flex items-center gap-2">
+              <h1 className="text-lg sm:text-xl font-black text-[#F5F2EB] tracking-tight">
+                CinePulse Control Hub
+              </h1>
+              <span className="px-2 py-0.5 rounded-full bg-[#E5C17A]/15 border border-[#E5C17A]/35 text-[10px] font-bold text-[#F8E2B4] flex items-center gap-1">
+                <Sparkles className="w-2.5 h-2.5" />
+                VIP
+              </span>
+            </div>
+            <p className="text-xs text-[#9E9AA6] mt-0.5">
               সার্ভার স্পিড, নোটিফিকেশন, মুভি রিকোয়েস্ট ও অ্যাপ সেটিংস
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-3 text-xs">
-          <div className="px-3.5 py-2 rounded-2xl bg-[#161923] border border-white/10 text-center">
-            <div className="text-base font-extrabold text-white font-mono">{watchlistCount}</div>
-            <div className="text-[10px] text-slate-400">Saved</div>
+        <div className="relative flex items-center gap-2.5 text-xs">
+          <div className="px-4 py-2.5 rounded-2xl bg-white/[0.04] border border-white/[0.09] text-center min-w-[78px]">
+            <div className="text-lg font-black text-[#F8E2B4] font-mono tabular-nums">
+              {watchlistCount}
+            </div>
+            <div className="text-[10px] text-[#9E9AA6] uppercase tracking-wider">Saved</div>
           </div>
-          <div className="px-3.5 py-2 rounded-2xl bg-[#161923] border border-white/10 text-center">
-            <div className="text-base font-extrabold text-white font-mono">{historyCount}</div>
-            <div className="text-[10px] text-slate-400">Watched</div>
+          <div className="px-4 py-2.5 rounded-2xl bg-white/[0.04] border border-white/[0.09] text-center min-w-[78px]">
+            <div className="text-lg font-black text-[#F5F2EB] font-mono tabular-nums">
+              {historyCount}
+            </div>
+            <div className="text-[10px] text-[#9E9AA6] uppercase tracking-wider">Watched</div>
           </div>
         </div>
       </div>
 
       {/* Server Nodes */}
-      <section className="rounded-3xl glass-panel p-5 sm:p-6 space-y-3.5">
+      <section className="rounded-[28px] liquid-glass p-5 sm:p-7 space-y-4">
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 text-sm font-extrabold text-white">
-            <Server className="w-4 h-4 text-rose-400" />
+          <div className="flex items-center gap-2.5 text-sm sm:text-base font-extrabold text-[#F5F2EB]">
+            <div className="w-8 h-8 rounded-xl bg-[#E5C17A]/14 border border-[#E5C17A]/30 flex items-center justify-center text-[#E5C17A]">
+              <Server className="w-4 h-4" />
+            </div>
             <span>ক্লাউড সার্ভার সুইচার (Server Nodes)</span>
           </div>
-          {loadingNodes && <Loader2 className="w-4 h-4 animate-spin text-rose-400" />}
+          {loadingNodes && <Loader2 className="w-4 h-4 animate-spin text-[#E5C17A]" />}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {nodes.map((node) => {
             const isSelected = activeNodeId === node.id;
             return (
-              <button
+              <motion.button
                 key={node.id}
+                whileHover={{ y: -2 }}
+                whileTap={{ scale: 0.98 }}
                 type="button"
                 onClick={() => onSelectNode(node.id)}
-                className={`min-h-[56px] px-4 py-2.5 rounded-2xl border text-left flex items-center justify-between transition-all ${
+                className={`min-h-[62px] px-4 py-3 rounded-2xl border text-left flex items-center justify-between transition-all cursor-pointer ${
                   isSelected
-                    ? 'bg-[#e11d48]/18 border-[#e11d48] text-white shadow-[0_4px_16px_rgba(225,29,72,0.2)]'
-                    : 'bg-[#12151f] border-white/10 text-slate-300 hover:border-white/25'
+                    ? 'bg-[#E5C17A]/14 border-[#E5C17A]/65 text-[#F5F2EB] shadow-[0_10px_28px_-10px_rgba(229,193,122,0.38)]'
+                    : 'bg-white/[0.03] border-white/[0.08] text-[#C8C3B8] hover:border-[#E5C17A]/35 hover:bg-white/[0.05]'
                 }`}
               >
-                <div>
-                  <div className="text-xs font-bold text-white">{node.name}</div>
-                  <div className="text-[11px] text-slate-400">{node.region}</div>
+                <div className="flex items-center gap-3">
+                  <span
+                    className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                      isSelected
+                        ? 'bg-[#E5C17A] shadow-[0_0_10px_#E5C17A]'
+                        : node.online
+                          ? 'bg-emerald-400/80'
+                          : 'bg-amber-400/80'
+                    }`}
+                  />
+                  <div>
+                    <div className="text-xs sm:text-sm font-bold text-[#F5F2EB]">{node.name}</div>
+                    <div className="text-[11px] text-[#9E9AA6]">{node.region}</div>
+                  </div>
                 </div>
                 <div className="text-right font-mono tabular-nums">
-                  <div className={`text-xs font-bold ${node.online ? 'text-emerald-400' : 'text-amber-400'}`}>
+                  <div
+                    className={`text-xs font-bold ${
+                      node.online ? 'text-emerald-400' : 'text-amber-400'
+                    }`}
+                  >
                     {node.online ? `${node.latencyMs} ms` : 'Standby'}
                   </div>
-                  <div className="text-[10px] text-slate-400">
+                  <div
+                    className={`text-[10px] font-sans font-semibold ${
+                      isSelected ? 'text-[#F8E2B4]' : 'text-[#8E8A98]'
+                    }`}
+                  >
                     {isSelected ? 'Active Node' : 'Tap to Switch'}
                   </div>
                 </div>
-              </button>
+              </motion.button>
             );
           })}
         </div>
       </section>
 
       {/* Quick Actions & Preferences */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <button
+      <section className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+        <motion.button
+          whileHover={{ y: -2 }}
+          whileTap={{ scale: 0.98 }}
           type="button"
           onClick={onOpenRequestModal}
-          className="rounded-2xl glass-panel p-4 flex items-center gap-3.5 text-left hover:border-[#e11d48]/50 transition-colors"
+          className="rounded-[24px] liquid-glass p-4 sm:p-5 flex items-center gap-4 text-left hover:border-[#E5C17A]/45 transition-colors cursor-pointer"
         >
-          <div className="w-10 h-10 rounded-xl bg-[#e11d48]/15 border border-[#e11d48]/40 text-rose-400 flex items-center justify-center shrink-0">
+          <div className="w-11 h-11 rounded-2xl bg-[#E5C17A]/14 border border-[#E5C17A]/35 text-[#E5C17A] flex items-center justify-center shrink-0">
             <Send className="w-5 h-5" />
           </div>
           <div>
-            <div className="text-sm font-bold text-white">মুভি রিকোয়েস্ট ও লিংক রিপোর্ট</div>
-            <div className="text-xs text-slate-400">নতুন মুভি অনুরোধ করুন বা ভাঙা লিংক জানান</div>
+            <div className="text-sm font-bold text-[#F5F2EB]">মুভি রিকোয়েস্ট ও লিংক রিপোর্ট</div>
+            <div className="text-xs text-[#9E9AA6] mt-0.5">
+              নতুন মুভি অনুরোধ করুন বা ভাঙা লিংক জানান
+            </div>
           </div>
-        </button>
+        </motion.button>
 
-        <button
+        <motion.button
+          whileHover={{ y: -2 }}
+          whileTap={{ scale: 0.98 }}
           type="button"
           onClick={onOpenInstallModal}
-          className="rounded-2xl glass-panel p-4 flex items-center gap-3.5 text-left hover:border-[#e11d48]/50 transition-colors"
+          className="rounded-[24px] liquid-glass p-4 sm:p-5 flex items-center gap-4 text-left hover:border-[#E5C17A]/45 transition-colors cursor-pointer"
         >
-          <div className="w-10 h-10 rounded-xl bg-[#e11d48]/15 border border-[#e11d48]/40 text-rose-400 flex items-center justify-center shrink-0">
+          <div className="w-11 h-11 rounded-2xl bg-[#E5C17A]/14 border border-[#E5C17A]/35 text-[#E5C17A] flex items-center justify-center shrink-0">
             <Download className="w-5 h-5" />
           </div>
           <div>
-            <div className="text-sm font-bold text-white">অ্যাপ ইনস্টল ও লিংক শেয়ার</div>
-            <div className="text-xs text-slate-400">iPhone / Android হোম স্ক্রিনে ইনস্টল করুন</div>
+            <div className="text-sm font-bold text-[#F5F2EB]">অ্যাপ ইনস্টল ও লিংক শেয়ার</div>
+            <div className="text-xs text-[#9E9AA6] mt-0.5">
+              iPhone / Android হোম স্ক্রিনে ইনস্টল করুন
+            </div>
           </div>
-        </button>
+        </motion.button>
 
-        <button
+        <motion.button
+          whileHover={{ y: -2 }}
+          whileTap={{ scale: 0.98 }}
           type="button"
           onClick={onTogglePushAlerts}
-          className="rounded-2xl glass-panel p-4 flex items-center justify-between gap-3 text-left hover:border-[#e11d48]/50 transition-colors"
+          className="rounded-[24px] liquid-glass p-4 sm:p-5 flex items-center justify-between gap-3 text-left hover:border-[#E5C17A]/45 transition-colors cursor-pointer"
         >
           <div className="flex items-center gap-3.5">
-            <div className="w-10 h-10 rounded-xl bg-[#161923] border border-white/10 text-rose-400 flex items-center justify-center shrink-0">
-              {pushEnabled ? <Bell className="w-5 h-5" /> : <BellOff className="w-5 h-5 text-slate-400" />}
+            <div className="w-11 h-11 rounded-2xl bg-white/[0.04] border border-white/[0.09] text-[#E5C17A] flex items-center justify-center shrink-0">
+              {pushEnabled ? (
+                <Bell className="w-5 h-5" />
+              ) : (
+                <BellOff className="w-5 h-5 text-[#8E8A98]" />
+              )}
             </div>
             <div>
-              <div className="text-sm font-bold text-white">নতুন মুভি নোটিফিকেশন</div>
-              <div className="text-xs text-slate-400">নতুন আপলোডের অ্যালার্ট চালু/বন্ধ করুন</div>
+              <div className="text-sm font-bold text-[#F5F2EB]">নতুন মুভি নোটিফিকেশন</div>
+              <div className="text-xs text-[#9E9AA6] mt-0.5">
+                নতুন আপলোডের অ্যালার্ট চালু/বন্ধ করুন
+              </div>
             </div>
           </div>
           <span
-            className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
-              pushEnabled ? 'bg-emerald-500/20 text-emerald-300' : 'bg-white/10 text-slate-400'
+            className={`px-3 py-1 rounded-full text-[11px] font-extrabold shrink-0 ${
+              pushEnabled
+                ? 'gold-gradient-bg text-[#050507]'
+                : 'bg-white/[0.07] text-[#9E9AA6]'
             }`}
           >
             {pushEnabled ? 'ON' : 'OFF'}
           </span>
-        </button>
+        </motion.button>
 
-        <button
+        <motion.button
+          whileHover={{ y: -2 }}
+          whileTap={{ scale: 0.98 }}
           type="button"
           onClick={onToggleAdultGate}
-          className="rounded-2xl glass-panel p-4 flex items-center justify-between gap-3 text-left hover:border-[#e11d48]/50 transition-colors"
+          className="rounded-[24px] liquid-glass p-4 sm:p-5 flex items-center justify-between gap-3 text-left hover:border-[#E5C17A]/45 transition-colors cursor-pointer"
         >
           <div className="flex items-center gap-3.5">
-            <div className="w-10 h-10 rounded-xl bg-[#161923] border border-white/10 text-amber-400 flex items-center justify-center shrink-0">
+            <div className="w-11 h-11 rounded-2xl bg-white/[0.04] border border-white/[0.09] text-[#E5C17A] flex items-center justify-center shrink-0">
               <ShieldCheck className="w-5 h-5" />
             </div>
             <div>
-              <div className="text-sm font-bold text-white">18+ ক্যাটাগরি আনলক</div>
-              <div className="text-xs text-slate-400">Explore ট্যাবে ১৮+ সেকশন অ্যাক্সেস</div>
+              <div className="text-sm font-bold text-[#F5F2EB]">18+ ক্যাটাগরি আনলক</div>
+              <div className="text-xs text-[#9E9AA6] mt-0.5">
+                Explore ট্যাবে ১৮+ সেকশন অ্যাক্সেস
+              </div>
             </div>
           </div>
           <span
-            className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
-              adultUnlocked ? 'bg-rose-500/20 text-rose-300' : 'bg-white/10 text-slate-400'
+            className={`px-3 py-1 rounded-full text-[11px] font-extrabold shrink-0 ${
+              adultUnlocked
+                ? 'bg-[#E5C17A]/20 border border-[#E5C17A]/45 text-[#F8E2B4]'
+                : 'bg-white/[0.07] text-[#9E9AA6]'
             }`}
           >
             {adultUnlocked ? 'Unlocked' : 'Locked'}
           </span>
-        </button>
+        </motion.button>
       </section>
-    </main>
+    </motion.main>
   );
 };
